@@ -25,6 +25,10 @@ def context(store,row,tx,wallet,tokens):
     if type(fee) is int and fee>=0:detail['network_fee_sol']=units(fee,9)
     # Optional display metadata must not prevent recording a verified fill.
     try:
+        routes=store.rows('trading','SELECT request FROM order_routes WHERE order_id=?',(row['id'],))
+        request=json.loads(routes[0]['request']) if routes else {}
+        if isinstance(request,dict) and request.get('buyCacheOnly') is True:
+            detail['buy_cache_only']=True
         creates=store.rows('funding','SELECT detail FROM launch_creates WHERE mint=? ORDER BY slot DESC LIMIT 1',(row['mint'],))
         if creates:
             create=json.loads(creates[0]['detail'])

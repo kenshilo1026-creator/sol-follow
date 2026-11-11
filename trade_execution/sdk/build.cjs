@@ -17,7 +17,7 @@ const buyIdl = pump.pumpIdl.instructions.find(x => x.name === 'buy_v2');
 const exactIdl = pump.pumpIdl.instructions.find(x => x.name === 'buy_exact_quote_in_v2');
 const nativeBuyIdl = pump.pumpIdl.instructions.find(x => x.name === 'buy');
 const nativeExactIdl = pump.pumpIdl.instructions.find(x => x.name === 'buy_exact_sol_in');
-const REASONS = new Set(['create-state-changed','invalid-priority-fee','execution-rpc-unavailable','execution-context-behind','execution-request-aborted',
+const REASONS = new Set(['invalid-buy-compute-units','buy-cache-miss','create-state-changed','invalid-priority-fee','execution-rpc-unavailable','execution-context-behind','execution-request-aborted',
   'spot-index-unavailable','sweep-quote-expired','sell-balance-unavailable','sell-fill-rejected','invalid-integer','invalid-u64','invalid-percent','dust-route',
   'unsupported-graduation','graduated-pool-unavailable','cpmm-pool-rejected','cpmm-quote-rejected','cpmm-pool-not-open',
   'pumpswap-pool-rejected','pumpswap-quote-rejected','pumpswap-sell-disabled',
@@ -137,6 +137,15 @@ async function finish(connection,input,user,ixs,check) {
   if(input.prewarm)return {warmed:true};
   const feeBudget=priorityFee.budget(input);
   const block=await connection.getLatestBlockhash(input.commitment||'confirmed');
+  if(input.buySkipSimulation===true&&input.buyCacheOnly===true&&!input.side){
+    const units=input.buyComputeUnits;
+    if(!Number.isSafeInteger(units)||units<1||units>priorityFee.MAX_UNITS)throw Error('invalid-buy-compute-units');
+    const tx=compile(user,block.blockhash,[...priorityFee.prefix(feeBudget,units),...ixs],tables);
+    // This is explicitly NOT a simulation attestation. Python validates the
+    // configured CU/fee prefix before accepting the live buy-only opt-out.
+    return {transaction:exceptions.at('serialize-transaction',()=>Buffer.from(tx.serialize()).toString('base64')),
+      lastHeight:block.lastValidBlockHeight,units,...priorityFee.detail(feeBudget,units),simulationSkipped:true};
+  }
   let tx=compile(user,block.blockhash,[...priorityFee.prefix(feeBudget,1400000,true),...ixs],tables);
   const simulatedTransaction=exceptions.at('serialize-transaction',()=>Buffer.from(tx.serialize()).toString('base64'));
   const simulated=await exceptions.at('simulateTransaction',()=>connection.simulateTransaction(tx,{sigVerify:false,commitment:input.commitment||'confirmed',minContextSlot:input.minSlot,
@@ -197,13 +206,17 @@ async function build(input, injectedConnection) {
   const diagnostics=require('./build-diagnostics.cjs');
   diagnostics.init(input);
   try{
+    if(input.buyCacheOnly&&injectedConnection?.buyCacheOnly!==true)throw Error('buy-cache-miss');
     const base=injectedConnection||connectionFor(input);
     const connection=require('./local-create.cjs').connection(input,base);
     const result=await buildRoute(input,require('./create-preparation.cjs').prepare(input,connection));
+    if(input.buyCacheOnly)result.buyCacheOnly=true;
     if(input.localCreate)result.localCreate=input.localCreate;
     result.buildDiagnostics=diagnostics.snapshot(input);
     return result;
-  }catch(error){exceptions.capture(input,error);error.buildDiagnostics=diagnostics.snapshot(input);throw error;}
+  }catch(error){
+    if(input.buyCacheOnly&&['price-cache-miss','blockhash-cache-miss'].includes(error.message))error.message='buy-cache-miss';
+    exceptions.capture(input,error);error.buildDiagnostics=diagnostics.snapshot(input);throw error;}
 }
 
 async function buildRoute(input, injectedConnection) {

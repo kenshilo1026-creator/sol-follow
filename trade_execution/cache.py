@@ -173,7 +173,8 @@ class CachedBuilder:
 
     async def request(self, request, wallet, warm=False, operation="build", minimum_usd=None, sell_amount=None):
         payload = payload_for(self.config, request, wallet)
-        payload.update(prewarm=warm, operation=operation, limitAmount=str(self.config.max_observed_buy),
+        payload.update(prewarm=warm, operation=operation,
+                       buyCacheOnly=operation=='build' and not warm and sell_amount is None and not request.get('side'), limitAmount=str(self.config.max_observed_buy),
                        minimumUsdMicros=str(self.config.min_observed_buy_usd_micros if minimum_usd is None else minimum_usd),
                        maximumUsdMicros=str(self.config.max_observed_buy_usd_micros),
                        marketCapEnabled=operation in ('market_cap','quote_minimum','quote_limit','warm_limit'),
@@ -254,6 +255,10 @@ class CachedBuilder:
         return await self.request(route.request(),self.config.wallet_address or route.trade.wallet,operation="quote_limit")
 
     async def __call__(self, config, route, wallet):
+        # A cold/replaced worker has no usable cache; never await startup for a buy.
+        if (self.process is None or self.process.returncode is not None
+                or self.worker_ready is not self.process):
+            raise BuildError('buy-cache-miss')
         return await self.request({**route.request(),**buy_deadline(config,route)}, wallet)
 
     async def sell(self,config,request,wallet,amount):

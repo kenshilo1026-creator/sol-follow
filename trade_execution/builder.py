@@ -91,6 +91,7 @@ async def build_sweep(config,request,wallet,amount):
 
 async def _build(config, route, wallet, *, sell_amount=None,side='sell'):
     payload=payload_for(config,route.request(),wallet)
+    payload['buyCacheOnly']=sell_amount is None and not payload.get('side')
     if sell_amount is None and hasattr(route,'trade'):
         payload.update(buy_deadline(config,route))
     if sell_amount is not None:
@@ -143,6 +144,8 @@ def payload_for(config, request, wallet):
             'rpcHedgeMs':config.execution_hedge_ms, 'rpcTimeoutMs':int(config.execution_timeout*1000), 'ws':config.execution_ws_url, 'wallet':wallet,
             'amount':str(config.buy_amount), 'slippagePercent':format(config.slippage_percent,'f'),
             'priorityFeeLamports':str(config.priority_fee_lamports), 'localCreateEnabled':config.local_create_build,
+            'buySkipSimulation':config.buy_skip_simulation and not config.dry_run,
+            'buyComputeUnits':config.buy_compute_units,
             'minLiquidity':str(config.min_liquidity),'commitment':config.hotlist_commitment,
             'risk':{'quoteTokenTaxBps':config.max_quote_token_tax_bps,'tokenTaxBps':config.max_token_tax_bps,'impactBps':config.max_price_impact_bps}}
 

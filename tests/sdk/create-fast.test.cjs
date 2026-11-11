@@ -56,7 +56,7 @@ test('Stonk create batches decoded config; still checks live pool binding, tax, 
   d[17]=2;await assert.rejects(build(input,connection),/stonk-pool-rejected/);
 });
 
-test('persistent worker uses create hints and returns per-method timing without external RPC', {timeout:15000},async t=>{
+for(const skip of [false,true])test(`persistent worker uses warm cache, skip simulation ${skip}`, {timeout:15000},async t=>{
   const http=require('node:http'),readline=require('node:readline'),path=require('node:path');
   const {spawn}=require('node:child_process');
   const a=require('../fixtures/pump_native_multi_buy.json').transaction.message.instructions[3].accounts;
@@ -82,19 +82,27 @@ test('persistent worker uses create hints and returns per-method timing without 
   const input={operation:'build',route:'pump_native_curve',rpc:`http://127.0.0.1:${port}`,ws:`ws://127.0.0.1:${port}`,
     commitment:'processed',wallet:user.toBase58(),mint:a[2],quoteMint:spl.NATIVE_MINT.toBase58(),pool:a[3],
     tokenProgram:spl.TOKEN_PROGRAM_ID.toBase58(),lookupTables:[],minSlot:100,amount:'10000000',slippagePercent:'2'};
-  input.createHint=hint(input,'pump.fun');
+  input.createHint=hint(input,'pump.fun');input.buySkipSimulation=skip;input.buyComputeUnits=1400000;
   const lines=readline.createInterface({input:child.stdout});
-  const response=new Promise(resolve=>lines.on('line',line=>{const v=JSON.parse(line);if(v.id===1&&(v.result||v.error))resolve(v);}));
-  child.stdin.write(JSON.stringify({id:1,input})+'\n');
-  const row=await response;assert.equal(row.error,undefined);
+  let nextId=0;
+  const request=payload=>new Promise(resolve=>{
+    const id=++nextId,receive=line=>{const v=JSON.parse(line);if(v.id===id&&(v.result||v.error)){lines.off('line',receive);resolve(v);}};
+    lines.on('line',receive);child.stdin.write(JSON.stringify({id,input:payload})+'\n');
+  });
+  const bootstrap=await request({...input,operation:'bootstrap'});assert.equal(bootstrap.error,undefined);
+  const warm=await request({...input,prewarm:true});assert.equal(warm.error,undefined);
+  queries.length=0;
+  const row=await request(input);assert.equal(row.error,undefined);
+  assert.equal(row.result.buyCacheOnly,true);
   assert.equal(row.result.buildTiming.createFast,true);
-  assert.equal(row.result.buildTiming.calls.simulateTransaction.count,1);
+  assert.equal(row.result.buildTiming.calls.simulateTransaction?.count||0,skip?0:1);
+  assert.equal(row.result.simulationSkipped,skip?true:undefined);
   assert(row.result.buildTiming.calls.getMultipleAccountsInfo.ms>=0);
-  assert.equal(queries.filter(q=>q.method==='simulateTransaction').length,1);
-  const read=queries.find(q=>q.method==='getMultipleAccounts');assert.equal(read.params[0].length,4);
+  assert.equal(queries.filter(q=>q.method==='simulateTransaction').length,skip?0:1);
+  assert.equal(queries.filter(q=>['getMultipleAccounts','getLatestBlockhash'].includes(q.method)).length,0);
 });
 
-test('worker builds from WS accounts when HTTP is one slot behind and still simulates', {timeout:15000},async t=>{
+test('cold worker skips buy without trying lagging HTTP or waiting for WS', {timeout:15000},async t=>{
   const http=require('node:http'),readline=require('node:readline'),path=require('node:path');
   const {spawn}=require('node:child_process');
   const a=require('../fixtures/pump_native_multi_buy.json').transaction.message.instructions[3].accounts;
@@ -113,11 +121,14 @@ test('worker builds from WS accounts when HTTP is one slot behind and still simu
   }
   const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{
     const q=JSON.parse(body);queries.push(q);let result;
-    if(q.method==='getMultipleAccounts'){
+    if(q.method==='getMultipleAccounts'&&!q.params[1].minContextSlot){
+      result={context:{slot:100},value:q.params[0].map(k=>{
+        const v=values[k];return v?{...v,owner:v.owner.toBase58(),data:[v.data.toString('base64'),'base64']}:null;})};
+    }else if(q.method==='getMultipleAccounts'){
       assert.equal(q.params[1].minContextSlot,100);assert.equal(q.params[1].commitment,'processed');
       allowUpdates=true;setImmediate(publish);
       res.setHeader('content-type','application/json');
-      res.end(JSON.stringify({jsonrpc:'2.0',id:q.id,error:{code:-32016,message:'behind',data:{contextSlot:99}}}));return;
+      setTimeout(()=>res.end(JSON.stringify({jsonrpc:'2.0',id:q.id,error:{code:-32016,message:'behind',data:{contextSlot:99}}})),200);return;
     }else if(q.method==='getGenesisHash')result=require('../../trade_execution/sdk/execution-rpc.cjs').MAINNET;
     else if(q.method==='getLatestBlockhash')result={context:{slot:100},value:{blockhash:web3.PublicKey.default.toBase58(),lastValidBlockHeight:900}};
     else if(q.method==='simulateTransaction')result={context:{slot:100},value:{err:null,logs:[],unitsConsumed:80000}};
@@ -139,16 +150,16 @@ test('worker builds from WS accounts when HTTP is one slot behind and still simu
     tokenProgram:spl.TOKEN_PROGRAM_ID.toBase58(),lookupTables:[],minSlot:100,amount:'10000000',slippagePercent:'2'};
   input.createHint=hint(input,'pump.fun');
   const lines=readline.createInterface({input:child.stdout});
-  const response=new Promise(resolve=>lines.on('line',line=>{const v=JSON.parse(line);if(v.id===1&&(v.result||v.error))resolve(v);}));
-  child.stdin.write(JSON.stringify({id:1,input})+'\n');
-  const row=await response;assert.equal(row.error,undefined);
-  assert.equal(row.result.buildTiming.createFast,true);assert.equal(row.stats.wsReadWins,1);
-  assert(row.result.buildTiming.rpc.some(r=>r.method==='simulateTransaction'&&r.provider==='primary'&&r.outcome==='response'));
-  assert(!JSON.stringify(row.result.buildTiming.rpc).includes('127.0.0.1'));
-  assert.equal(row.result.buildTiming.calls.simulateTransaction.count,1);
-  assert(row.result.buildTiming.calls.getMultipleAccountsInfo.ms>=0);
-  assert.equal(queries.filter(q=>q.method==='simulateTransaction').length,1);
-  const read=queries.find(q=>q.method==='getMultipleAccounts');assert.equal(read.params[0].length,4);
+  let nextId=0;
+  const request=payload=>new Promise(resolve=>{
+    const id=++nextId,receive=line=>{const v=JSON.parse(line);if(v.id===id&&(v.result||v.error)){lines.off('line',receive);resolve(v);}};
+    lines.on('line',receive);child.stdin.write(JSON.stringify({id,input:payload})+'\n');
+  });
+  const row=await request(input);
+  assert.equal(row.error,'buy-cache-miss');
+  assert.equal(queries.filter(q=>q.method==='simulateTransaction').length,0);
+  assert.equal(queries.filter(q=>q.method==='getMultipleAccounts'&&q.params[1].minContextSlot===100).length,0);
+  assert(!JSON.stringify(row.buildDiagnostics).includes('127.0.0.1'));
 });
 
 

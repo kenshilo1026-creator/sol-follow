@@ -3,7 +3,8 @@
 The fast path accepts successful Pump `Create`/`CreateV2` transactions containing
 `BuyV3`, `BuyExactQuoteInV3`, `SellV3`, and `ExtendAccount` of the same curve.
 It preserves program-attributed event order and verifies the extension instruction
-accounts/discriminator. Unknown actions still fall back to account reads.
+accounts/discriminator. Unknown actions require cached account data for buys;
+missing data skips the buy under the cache-only policy below.
 
 `pump-create-events.cjs` bounds the event layout, including CreateEvent depth and
 TradeEvent creator_fee_unclaimed. Every buy/sell must reconcile token and quote
@@ -33,8 +34,8 @@ For this fixture:
 - curve lamports: 399616977 = real quote + retained fees + rent
 
 Completion / synthetic migration events, unsupported mint flags and unknown
-mutations do not produce a tradable projection. The existing source-slot simulation
-and mint verification still run. Outgoing buys retain their existing instruction
+mutations do not produce a tradable projection. When simulation is enabled,
+source-slot simulation and fresh mint verification still run. Outgoing buys retain their existing instruction
 format and fee/slippage settings. Non-SOL projections preserve quote-token units;
 the route's quote conversion cache is unchanged.
 
@@ -85,3 +86,54 @@ cumulative). Submit acknowledgement took 102.644 ms. The own transaction appeare
 in processed feed 392.250 ms after submit start, including delivery, landing and
 feed latency; the audit cannot separate those components. Slot delta was 3.
 A warm-path offline test is not a measured VPS latency or same-slot guarantee.
+
+
+## Cache-only buys (2026-11-10)
+
+Foreground buys now require existing valid cached accounts, blockhash, lookup
+tables, epoch data and non-SOL conversion recipes when the route needs them.
+Verified source-event projections remain usable. A missing item immediately
+returns `buy-cache-miss`; the buy does not fetch it or wait for an in-flight
+background read/discovery. A cold worker also skips the buy without awaiting
+startup. One-shot builds cannot perform a buy without a cache-backed connection.
+
+Background bootstrap, shared-account recovery and non-SOL recipe persistence/
+warming continue. Sell and sweep paths retain their bounded fallback reads.
+Freshness, local quote and signing checks remain in force; simulation is
+controlled separately by the live buy opt-out below.
+Cache-only describes preparation reads, not zero total RPC calls.
+
+A skipped unsigned buy uses the dedicated Telegram message
+“沒有快取，跳過買入”. A successful cache-only build persists its policy marker
+in the existing order route, so the verified buy summary can display
+“使用已有快取快速買入”, including after restart. Unmarked historical orders
+are not relabeled. Skipping does not restore consumed hotlist eligibility or
+retry the old signal after the cache recovers.
+
+
+## Live buy simulation opt-out (2026-11-11)
+
+`SOL_BUY_SKIP_SIMULATION=true` (default) omits SDK simulation for live cache-only
+buys. Python accepts this only with an explicit `simulationSkipped` marker,
+cache-only provenance and an unsigned packet whose CU limit and CU price match
+configuration. Malformed skip evidence fails before signing rather than silently
+triggering another simulation. The audit records
+`simulation_source=skipped-cache-only-buy` and `simulation_skipped_ms`, with no
+`simulated_ms` or fabricated successful simulation attestation.
+
+`SOL_BUY_COMPUTE_UNITS=1400000` supplies the fixed limit previously sized from
+simulation. The configured total priority-fee budget is preserved. Increasing
+the limit reduces the per-CU price for that budget and can affect inclusion;
+removing the simulation round trip does not guarantee earlier landing.
+
+Local source-proof, account ownership, mint/tax configuration, quote/minOut,
+packet, signer, signal-age and durable submission checks still run. Checks that
+require simulated return accounts/inner instructions (fresh mint state and actual
+net receipts) no longer run on this live buy path. State changes, insufficient
+funds, unexpected transfer behavior or insufficient CU can fail on chain and
+incur transaction fees. No missing cache is fetched to enable the skipped path.
+
+Dry-run, sell and sweep continue to simulate. Set
+`SOL_BUY_SKIP_SIMULATION=false` to restore the existing buy simulation and reuse
+flow. All submission still uses the original source minContextSlot and no
+preflight duplication. Nothing in this change submits a trade or deploys a VPS.

@@ -7,7 +7,7 @@ from features.audit.writer import trade_record
 from solders.transaction import VersionedTransaction
 from chain_common.transaction import Tx
 from trade_execution.builder import build
-from trade_execution.simulation import reusable as reusable_simulation
+from trade_execution.simulation import reusable as reusable_simulation, valid_skip
 from features.funding.processed import Processed
 from features.strategy.dev_holdings import permitted as dev_permitted
 from features.strategy.create_dev_gate import permitted as create_permitted
@@ -125,11 +125,20 @@ class Executor:
                 c.execute('BEGIN IMMEDIATE')
                 c.execute('UPDATE orders SET min_out=?,quoted_out=?,updated=? WHERE id=?',
                           (result['minOut'],result['quotedOut'],time.time(),oid))
+                if result.get('buyCacheOnly') is True:
+                    c.execute("UPDATE order_routes SET request=json_set(request,'$.buyCacheOnly',json('true')) WHERE order_id=?",(oid,))
                 c.execute('INSERT OR REPLACE INTO buy_quote_inputs VALUES (?,?,?)',
                           (oid,route.quote_mint,str(quote_input)))
                 c.commit()
             stage='simulate'
-            if reusable_simulation(result,tx,slot=route.trade.slot,commitment=self.config.hotlist_commitment,
+            if result.get('simulationSkipped') is not None:
+                if (self.config.dry_run or not self.config.buy_skip_simulation
+                    or not valid_skip(result,tx,units=self.config.buy_compute_units,
+                                      priority_fee_lamports=self.config.priority_fee_lamports)):
+                    raise ValueError('invalid-simulation-skip')
+                simulation_source='skipped-cache-only-buy'
+                mark('simulation_skipped_ms')
+            elif reusable_simulation(result,tx,slot=route.trade.slot,commitment=self.config.hotlist_commitment,
                                    priority_fee_lamports=self.config.priority_fee_lamports):
                 simulation_source='sdk-reused'
             else:
@@ -140,7 +149,7 @@ class Executor:
                     from trade_execution.builder import BuildError
                     from chain_common.simulation_diagnostics import from_response
                     raise BuildError('simulation-rejected',simulation_details=from_response(simulation))
-            mark('simulated_ms')
+            if simulation_source!='skipped-cache-only-buy':mark('simulated_ms')
             require_fresh()
             # Dev watches are registered locally before build. Subscription
             # ACKs and reconnect catch-up never gate signing or submission.
@@ -181,8 +190,8 @@ class Executor:
             stage='submit'
             mark('submit_started_ms')
             submit_started_at=time.time()
-            # A successful SDK/fallback simulation already checked this plan.
-            # Preserve slot, freshness and durable-signature gates; omit duplicate preflight.
+            # Preflight stays disabled for either a checked simulation or an
+            # explicitly configured cache-only buy. Freshness/durability still gate submission.
             response=await self.rpc.call('sendTransaction',[raw,{'encoding':'base64','skipPreflight':True,
                 'preflightCommitment':self.config.hotlist_commitment,'maxRetries':0,'minContextSlot':route.trade.slot}])
             submit_ack_at=time.time()

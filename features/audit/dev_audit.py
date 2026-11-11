@@ -11,6 +11,9 @@ from features.audit.feed_trace import compare
 
 ROOT=Path(__file__).resolve().parents[2]
 REASONS={
+    'invalid-simulation-skip':'略過模擬的組單證據或 CU／優先費設定不一致，未送出',
+    'invalid-buy-compute-units':'買入 CU 上限設定無效，未送出',
+    'buy-cache-miss':'沒有快取，跳過買入（不等待即時補讀）',
  'lineage-child-check-limit':'同一來源已檢查 10 個不同子錢包，不再啟動新檢查',
  'lineage-disabled':'Lineage discovery 已停用',
  'lineage-source-consumed':'同一來源已有錢包發幣，整組資格已消耗',

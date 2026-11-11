@@ -411,3 +411,12 @@ async def test_background_cache_stats_update_without_completing_pending_build(co
     assert builder.stats==stats and not future.done()
     assert health_log({'quote_cache':stats})['cache_reads']==stats['accountReads']
     future.set_result({});stream.feed_eof();await reader
+
+
+@pytest.mark.asyncio
+async def test_cold_buy_does_not_start_worker(config,store,monkeypatch):
+    builder=manager(config,store);r=route()
+    async def forbidden(*a,**k):raise AssertionError('must not start worker or read RPC')
+    monkeypatch.setattr(builder,'request',forbidden)
+    with pytest.raises(BuildError,match='buy-cache-miss'):
+        await builder(config,r,r.trade.wallet)

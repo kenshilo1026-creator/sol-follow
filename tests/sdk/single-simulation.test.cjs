@@ -100,3 +100,26 @@ for(const scenario of ['custom','budget','blockhash','missing-cu','zero-cu','ove
     });
     assert.equal(calls,1);
   });
+
+
+test('explicit buy opt-out preserves the plan and total fee, and never applies to sells',async()=>{
+  const user=web3.Keypair.generate().publicKey,recipient=web3.Keypair.generate().publicKey;
+  const ix=web3.SystemProgram.transfer({fromPubkey:user,toPubkey:recipient,lamports:1000});
+  let calls=0,verified=0;
+  const conn={async getLatestBlockhash(){return {blockhash:web3.PublicKey.default.toBase58(),lastValidBlockHeight:200};},
+    async simulateTransaction(){calls++;return {context:{slot:100},value:{err:null,unitsConsumed:50000}};}};
+  const input={lookupTables:[],minSlot:100,buyCacheOnly:true,buySkipSimulation:true,buyComputeUnits:1400000,priorityFeeLamports:'200000'};
+  const result=await finish(conn,input,user,[ix],{verify(){verified++;}});
+  assert.equal(calls,0);assert.equal(verified,0);assert.equal(result.simulationSkipped,true);assert.equal(result.simulation,undefined);
+  const tx=web3.VersionedTransaction.deserialize(Buffer.from(result.transaction,'base64'));
+  const ixs=web3.TransactionMessage.decompile(tx.message).instructions;
+  assert.deepEqual(ixs[2],ix);assert.equal(ixs[0].data.readUInt32LE(1),1400000);
+  assert(BigInt(result.priorityFee.chargedLamports)<=200000n);
+  for(const side of ['sell','sweep']){
+    const exit=await finish(conn,{...input,side},user,[ix],{verify(){verified++;}});
+    assert.equal(exit.simulationSkipped,undefined);assert(exit.simulation);
+  }
+  assert.equal(calls,2);assert.equal(verified,2);
+  for(const units of [0,1400001,'1400000',NaN])
+    await assert.rejects(finish(conn,{...input,buyComputeUnits:units},user,[ix]),/invalid-buy-compute-units/);
+});

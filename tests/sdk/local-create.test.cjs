@@ -304,8 +304,8 @@ test('published V3 tail and depth decode, sequential buy/sell reserve transition
 test('real V3 source builds with warm settings and ZERO account RPC calls, even after socket loss',async()=>{
   const {AccountCache}=require('../../trade_execution/sdk/account-cache.cjs');
   const fast=require('../../trade_execution/sdk/create-fast.cjs');
-  for(const disconnected of [false,true]){
-    const input=configured(v3Input());let accountRPC=0,simulations=0;
+  for(const skip of [false,true])for(const disconnected of [false,true]){
+    const input={...configured(v3Input()),buyCacheOnly:true,buySkipSimulation:skip,buyComputeUnits:1400000,priorityFeeLamports:'200000'};let accountRPC=0,simulations=0;
     const rpc={_rpcWebSocketConnected:true,
       async getMultipleAccountsInfoAndContext(){accountRPC++;throw Error('unexpected account RPC');},
       async simulateTransaction(tx,options){
@@ -320,12 +320,14 @@ test('real V3 source builds with warm settings and ZERO account RPC calls, even 
       cache.watchState.set(name,{subscribed:true,version:1,dispose(){}});
     }
     if(disconnected){cache.invalidate({reason:'websocket-close'});rpc._rpcWebSocketConnected=false;}
-    const conn=cache.view(input.minSlot,false,{sharedKeys:fast.shared(input),
+    const conn=cache.view(input.minSlot,false,{buyCacheOnly:true,sharedKeys:fast.shared(input),
       blockhashCache:{pick(){return {blockhash:web3.PublicKey.default.toBase58(),lastValidBlockHeight:900};}}});
     try{
       const built=await build(input,conn);
-      assert.equal(built.localCreate.eligible,true);assert.deepEqual(built.localCreate.projectedAccounts,[input.mint,input.pool]);
-      assert.equal(accountRPC,0);assert.equal(simulations,1);assert(BigInt(built.minOut)>0n);
+      assert.equal(built.buyCacheOnly,true);assert.equal(built.localCreate.eligible,true);assert.deepEqual(built.localCreate.projectedAccounts,[input.mint,input.pool]);
+      assert.equal(accountRPC,0);assert.equal(simulations,skip?0:1);assert(BigInt(built.minOut)>0n);
+      assert.equal(built.simulationSkipped,skip?true:undefined);
+      if(skip){assert.equal(built.simulation,undefined);assert.equal(built.units,1400000);}
       assert.equal(built.priorityFee.chargedLamports,'200000');
       assert.equal(built.buildDiagnostics.quote.real_quote_reserves,'395061727');
     }finally{cache.close();}
@@ -385,4 +387,39 @@ test('real BuyV2 extended-event build uses warm settings with zero account RPC c
   assert.equal(built.localCreate.eligible,true);assert.equal(reads,0);assert.equal(simulations,1);
   assert.deepEqual(built.localCreate.projectedAccounts,[input.mint,input.pool]);
   assert(BigInt(built.minOut)>0n);
+});
+
+
+test('strict buy skips cold settings or blockhash without account RPC or simulation',async()=>{
+  const {AccountCache}=require('../../trade_execution/sdk/account-cache.cjs');
+  const fast=require('../../trade_execution/sdk/create-fast.cjs');
+  for(const cold of ['settings','blockhash']){
+    const input={...configured(v3Input()),buyCacheOnly:true};let reads=0,simulations=0;
+    const rpc={_rpcWebSocketConnected:true,
+      async getMultipleAccountsInfoAndContext(){reads++;throw Error('unexpected HTTP');},
+      async getLatestBlockhash(){reads++;throw Error('unexpected HTTP');},
+      async simulateTransaction(){simulations++;throw Error('unexpected simulation');}};
+    const cache=new AccountCache(rpc,{commitment:'processed'});
+    if(cold==='blockhash'){
+      cache.keepSettings(fast.settings(input));const common=load('pump_native_accounts.json');
+      for(const key of fast.shared(input)){
+        const value=common.get(String(key));if(value)cache.record(String(key),value,input.minSlot,cache.generation,true);
+      }
+    }
+    const conn=cache.view(input.minSlot,false,{buyCacheOnly:true,sharedKeys:fast.shared(input),
+      blockhashCache:{pick(){if(cold==='blockhash')throw Error('blockhash-cache-miss');
+        return {blockhash:web3.PublicKey.default.toBase58(),lastValidBlockHeight:900};}}});
+    try{
+      await assert.rejects(build(input,conn),/buy-cache-miss/);
+      assert.equal(reads,0);assert.equal(simulations,0);
+    }finally{cache.close();}
+  }
+  await assert.rejects(build({...configured(v3Input()),buyCacheOnly:true}),/buy-cache-miss/);
+});
+
+test('strict non-SOL buy never discovers or waits for a missing quote recipe',async()=>{
+  const {buildHop}=require('../../trade_execution/sdk/jupiter.cjs');let fetched=0;
+  await assert.rejects(buildHop({connection:{buyCacheOnly:true},quoteMint:web3.Keypair.generate().publicKey},
+    async()=>{fetched++;throw Error('unexpected discovery');}),/buy-cache-miss/);
+  assert.equal(fetched,0);
 });

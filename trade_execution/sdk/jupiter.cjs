@@ -88,6 +88,7 @@ async function buildHop(args,fetcher=fetch){
   const key=args.quoteMint.toBase58();
   let recipe=args.swapRecipe||recipes.get(key);
   if(!recipe){
+    if(args.connection.buyCacheOnly===true)throw Error('buy-cache-miss');
     // A foreground trade must not wait on discovery paused by that same trade.
     // Warm recipes remain usable; a cold route can be tried on a future signal.
     if(!args.background&&[...pending.values()].some(p=>p.background))throw Error('price-cache-miss');

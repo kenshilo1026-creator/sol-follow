@@ -168,3 +168,33 @@ async def test_alert_reaches_telegram_sender_without_real_network(config,store,m
         runner.cancel();await asyncio.gather(runner,return_exceptions=True)
     assert len(sent)==1 and sent[0][1]['chat_id']=='fixture-chat'
     assert 'fixture-mint' in sent[0][1]['text'] and 'price-cache-miss' in sent[0][1]['text']
+
+
+@pytest.mark.asyncio
+async def test_missing_buy_cache_skips_unsigned_and_has_dedicated_telegram(config,store):
+    from share_common.notify import message
+    cfg,route,oid,_=setup_order(config,store)
+    async def fail(*args):raise BuildError('buy-cache-miss')
+    rpc=RPC();notices=Notices()
+    await Executor(cfg,store,rpc,notices,Priority(),fail).buy(oid,route)
+    row=store.order(oid)
+    assert row['state']=='failed' and row['signature'] is None
+    assert not rpc.calls
+    detail=alerts(notices,'buy rejected')[0]
+    text=message('buy rejected',detail)
+    assert '沒有快取，跳過買入' in text and '未簽署、未送出' in text
+    assert detail['reason']=='buy-cache-miss'
+
+
+def test_cached_buy_success_label_requires_persisted_policy(config,store):
+    from features.notifications.buy_success import context
+    from share_common.notify import message
+    from tests.test_pump_buy import sample
+    cfg,route,oid,_=setup_order(config,store)
+    row=store.order(oid);row['signature']='test-signature'
+    tx=Tx(sample())
+    def text():return message('buy finalized',context(store,row,tx,route.trade.wallet,route.trade.tokens))
+    assert '使用已有快取快速買入' not in text()
+    with store.db('trading') as c:
+        c.execute('INSERT OR REPLACE INTO order_routes VALUES (?,?)',(oid,json.dumps({'buyCacheOnly':True})))
+    assert '使用已有快取快速買入' in text()

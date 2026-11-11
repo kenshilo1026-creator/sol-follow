@@ -284,14 +284,15 @@ class AccountCache {
     const addresses=state.lastExtendedSlot>=bankSlot?state.addresses.slice(0,state.lastExtendedSlotStartIndex):state.addresses;
     return {context:r.context,value:new web3.AddressLookupTableAccount({key,state:{...state,addresses}})};
   }
-  view(minSlot=0,cacheOnly=false,{wait=async()=>{},blockhashCache,sharedKeys=[],trace=null,primeReads=false,readCategory='demand'}={}){
+  view(minSlot=0,cacheOnly=false,{wait=async()=>{},blockhashCache,sharedKeys=[],trace=null,primeReads=false,readCategory='demand',buyCacheOnly=false}={}){
     const cache=this,rpc=this.rpc,shared=new Set(sharedKeys.map(k=>k.toBase58()));
     const config=c=>({...typeof c==='object'&&c,minContextSlot:Math.max(minSlot,c?.minContextSlot||0),commitment:cache.commitment});
     const read=(keys,c,sharedKeys=new Set())=>{
       if(primeReads)cache.keepShared(keys,wait);
-      return cache.get(keys,c,cacheOnly,wait,sharedKeys,false,trace,readCategory);
+      return cache.get(keys,c,cacheOnly||buyCacheOnly,wait,sharedKeys,false,trace,readCategory);
     };
     const methods={
+      buyCacheOnly,
       // Verified create only: common configuration and quote-mint metadata
       // can predate the launch. Registered settings may use their last success;
       // quote mints retain TTL/continuous-WS checks. No pool/balance fallback.
@@ -301,7 +302,7 @@ class AccountCache {
         const r=cache.localSharedRow(key.toBase58(),shared);
         return r?{...r.value,data:Buffer.from(r.value.data)}:null;
       });},
-      quoteSnapshot:()=>cache.view(0,cacheOnly,{wait,blockhashCache,primeReads,readCategory,trace:trace?row=>{row.scope='quote';trace(row);}:null}),
+      quoteSnapshot:()=>cache.view(0,cacheOnly,{wait,blockhashCache,primeReads,readCategory,buyCacheOnly,trace:trace?row=>{row.scope='quote';trace(row);}:null}),
       getMultipleAccountsInfoAndContext:(keys,c)=>read(keys,config(c),shared),
       getMultipleAccountsInfo:async(keys,c)=>(await read(keys,config(c),shared)).value,
       getAccountInfoAndContext:async(k,c)=>{const r=await read([k],config(c));return {context:r.context,value:r.value[0]};},
@@ -311,17 +312,18 @@ class AccountCache {
           try{return blockhashCache.pick(minSlot);}
           catch(error){if(error.message!=='blockhash-cache-miss')throw error;}
         }
+        if(buyCacheOnly)throw Error('buy-cache-miss');
         // A websocket disconnect invalidates the cache, not the HTTP route.
         // A fresh bounded primary/fallback read can still build an exit.
         await wait();return rpc.getLatestBlockhash(config(c));
       },
       simulateTransaction:(tx,c)=>rpc.simulateTransaction(tx,config(c)),
-      getAddressLookupTable:(key,c)=>cache.table(key,config(c),cacheOnly,wait,trace,readCategory),
+      getAddressLookupTable:(key,c)=>cache.table(key,config(c),cacheOnly||buyCacheOnly,wait,trace,readCategory),
       getEpochInfo:async()=>{
         const r=cache.misc.get('epoch'),age=r?Date.now()-r.at:-1,clock=cache.clock;
         if(r&&((age>=0&&age<=cache.ttlMs&&r.value.absoluteSlot>=minSlot)||
           (cache.healthy()&&clock&&Date.now()-clock.at>=0&&Date.now()-clock.at<=cache.ttlMs&&clock.slot>=minSlot&&clock.epoch===r.value.epoch)))return r.value;
-        if(cacheOnly)throw Error('price-cache-miss');
+        if(cacheOnly||buyCacheOnly)throw Error('price-cache-miss');
         await wait();const gen=cache.generation,executionGeneration=cache.executionGeneration;
         const value=await rpc.getEpochInfo(config());
         if(cache.closed||executionGeneration!==cache.executionGeneration)throw Error('cache-disconnected');
@@ -331,6 +333,8 @@ class AccountCache {
     return new Proxy(rpc,{get(target,p){
       if(cacheOnly&&!['getMultipleAccountsInfoAndContext','getMultipleAccountsInfo','getAccountInfoAndContext','getAccountInfo','getEpochInfo'].includes(p))
         return typeof target[p]==='function'?()=>{throw Error('price-cache-miss');}:target[p];
+      if(buyCacheOnly&&!(p in methods)&&typeof target[p]==='function')return ()=>{throw Error('buy-cache-miss');};
+      if(p==='buyCacheOnly')return buyCacheOnly;
       return methods[p]||(typeof target[p]==='function'?async(...args)=>{await wait();return target[p](...args);}:target[p]);
     }});
   }

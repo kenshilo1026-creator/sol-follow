@@ -124,8 +124,15 @@ def message(kind, detail):
         return (f"⚠️ [SOL] 資格工作佇列暫時無法處理\n原因: {detail.get('reason','需查看服務日誌定位')}"
                 f"\n錯誤: {code}\n位置: {detail.get('location','未知')}"
                 "\n本輪工作未能正常處理，稍後重試；持續失敗會延誤入金資格及跟買訊號處理。")
+    if kind=='buy rejected' and detail.get('reason')=='buy-cache-miss' and detail.get('outcome')=='not-submitted':
+        lines=['⚠️ [SOL] 沒有快取，跳過買入',f"模式: {detail.get('mode','未知')}",f"代幣: {detail['mint']}",
+               '原因: 組單所需快取缺失或失效，未等待即時補讀', '結果: 未簽署、未送出']
+        for key,label in [('source_wallet','目標錢包'),('source_signature','目標交易'),('order','訂單')]:
+            if detail.get(key):lines.append(f"{label}: {detail[key]}")
+        return '\n'.join(lines)[:3900]
     if kind=='buy finalized':
         lines=['✅ [SOL][LIVE] 買入成交',f"代幣: {detail['mint']}"]
+        if detail.get('buy_cache_only') is True:lines.append('使用已有快取快速買入')
         name=detail.get('name');symbol=detail.get('symbol')
         if name or symbol:lines.append('名稱: '+(name or '')+(f' ({symbol})' if symbol else ''))
         if detail.get('launchpad'):lines.append(f"平台: {detail['launchpad']}")

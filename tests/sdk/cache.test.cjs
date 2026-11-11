@@ -144,3 +144,23 @@ test('shared snapshots reuse fresh pre-launch data but still reject expired or d
   cache.head=90;assert.equal(reason(),'hit'); // settings need not catch the create slot
   r._rpcWebSocket.emit('close');assert.equal(reason(),'absent');assert.equal(r.calls,0);
 });
+
+
+test('buy cache policy forbids cold account/ALT/epoch/blockhash reads and propagates to quote snapshots',async t=>{
+  const r=rpc();let extra=0;
+  r.getLatestBlockhash=async()=>{extra++;throw Error('network');};
+  r.getEpochInfo=async()=>{extra++;throw Error('network');};
+  r.getBalance=async()=>{extra++;throw Error('network');};
+  const cache=new AccountCache(r,{refreshMs:999999});t.after(()=>cache.close());
+  const view=cache.view(100,false,{buyCacheOnly:true});
+  assert.equal(view.buyCacheOnly,true);
+  for(const work of [()=>view.getAccountInfo(key()),()=>view.getMultipleAccountsInfo([key()]),
+    ()=>view.getAddressLookupTable(key()),()=>view.getEpochInfo(),()=>view.getLatestBlockhash(),
+    ()=>view.quoteSnapshot().getAccountInfo(key())])await assert.rejects(work,/cache-miss/);
+  assert.throws(()=>view.getBalance(key()),/buy-cache-miss/);
+  assert.equal(view.quoteSnapshot().buyCacheOnly,true);
+  assert.equal(r.calls,0);assert.equal(extra,0);
+  assert.equal((await view.simulateTransaction({},{})).minContextSlot,100);
+  // Exit/background views retain demand reads.
+  await cache.view(100).getAccountInfo(key());assert.equal(r.calls,1);
+});

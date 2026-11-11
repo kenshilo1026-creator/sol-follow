@@ -103,6 +103,7 @@ def test_keyless_ipc_preserves_cooldown_and_excludes_credentials(config,monkeypa
         'rpcFallback':config.execution_fallback_url,'rpcTimeoutMs':int(config.execution_timeout*1000),
         'rpcHedgeMs':config.execution_hedge_ms,'localCreateEnabled':config.local_create_build,
         'priorityFeeLamports':str(config.priority_fee_lamports),
+        'buyCacheOnly':True,'buySkipSimulation':False,'buyComputeUnits':1400000,
         'amount':str(config.buy_amount),'slippagePercent':format(config.slippage_percent,'f'),
         'minLiquidity':str(config.min_liquidity),'commitment':config.hotlist_commitment,
         'risk':{'quoteTokenTaxBps':390,'tokenTaxBps':390,'impactBps':200}}

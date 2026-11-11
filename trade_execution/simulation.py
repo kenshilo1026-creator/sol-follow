@@ -59,3 +59,27 @@ def reusable(result, final_tx, *, slot, commitment, priority_fee_lamports=None):
         return True
     except Exception:
         return False  # A legacy/malformed attestation must never bypass simulation.
+
+
+def valid_skip(result, tx, *, units, priority_fee_lamports):
+    """Validate a local unsigned cache-only plan; never claim it was simulated."""
+    if (result.get('simulationSkipped') is not True or result.get('buyCacheOnly') is not True
+        or result.get('simulation') is not None or type(units) is not int
+        or not 0<units<=MAX_UNITS or type(result.get('units')) is not int
+        or result['units']!=units):return False
+    try:
+        msg=tx.message
+        if not isinstance(msg,MessageV0) or any(any(bytes(sig)) for sig in tx.signatures):return False
+        if len(msg.instructions)<3:return False
+        limit,price=msg.instructions[:2]
+        if any(str(msg.account_keys[ix.program_id_index])!=COMPUTE_BUDGET or ix.accounts
+               for ix in (limit,price)):return False
+        if bytes(limit.data)!=b'\x02'+units.to_bytes(4,'little'):return False
+        expected=priority_fee_lamports*10**6//units
+        if bytes(price.data)!=b'\x03'+expected.to_bytes(8,'little'):return False
+        if any(str(msg.account_keys[ix.program_id_index])==COMPUTE_BUDGET for ix in msg.instructions[2:]):return False
+        charged=(expected*units+10**6-1)//10**6
+        return charged<=priority_fee_lamports and result.get('priorityFee')=={
+            'budgetLamports':str(priority_fee_lamports),'microLamports':str(expected),'chargedLamports':str(charged)}
+    except (ValueError,TypeError,OverflowError,IndexError):
+        return False

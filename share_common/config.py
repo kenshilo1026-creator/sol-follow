@@ -198,6 +198,8 @@ class Config:
     execution_ws: str = field(default='', repr=False)
     execution_timeout: float = 4.0
     priority_fee_lamports: int = 200_000
+    buy_skip_simulation: bool = True
+    buy_compute_units: int = 1_400_000
     require_social_link: bool = True
     metadata_timeout_ms: int = 400
     local_create_build: bool = True
@@ -361,6 +363,8 @@ def load(root=ROOT, env=None):
         remaining=boolean(get('SOL_FOLLOW_REQUIRE_REMAINING_POSITION', 'true')),
         signal_age=integer('SOL_SIGNAL_MAX_AGE_SECONDS', 15, 1, 300), buy_amount=amount,
         priority_fee_lamports=lamports(get('SOL_PRIORITY_FEE_SOL', '0.0002')),
+        buy_skip_simulation=boolean(get('SOL_BUY_SKIP_SIMULATION','true')),
+        buy_compute_units=integer('SOL_BUY_COMPUTE_UNITS',1400000,1,1400000),
         require_social_link=boolean(get('SOL_REQUIRE_SOCIAL_LINK','true')),
         metadata_timeout_ms=integer('SOL_METADATA_TIMEOUT_MS',400,50,2000),
         local_create_build=boolean(get('SOL_LOCAL_CREATE_BUILD', 'true')),

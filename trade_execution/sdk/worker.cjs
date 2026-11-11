@@ -58,8 +58,11 @@ async function handle(message){
     generation=cache.generation;executionGeneration=cache.executionGeneration;
     const wait=background?()=>gate.wait():async()=>{};
     const cacheOnly=['quote_limit','quote_minimum'].includes(input.operation);
+    const buyCacheOnly=input.operation==='build'&&!input.side&&!background;
+    input.buyCacheOnly=buyCacheOnly;
+    input.buySkipSimulation=buyCacheOnly&&input.buySkipSimulation===true;
     const cachedConnection=cache.view(cacheOnly||background?0:input.minSlot,cacheOnly,
-      {wait,readCategory:background?'warm':'demand',primeReads:input.operation==='quote_warm',trace:row=>input.traceAccounts(row),blockhashCache:blocks,sharedKeys:createFast.hint(input)?createFast.shared(input):[]});
+      {wait,buyCacheOnly,readCategory:background?'warm':'demand',primeReads:input.operation==='quote_warm',trace:row=>input.traceAccounts(row),blockhashCache:blocks,sharedKeys:createFast.hint(input)?createFast.shared(input):[]});
     const started=performance.now(),calls={};
     const connection=new Proxy(cachedConnection,{get(target,key){
       const value=target[key];

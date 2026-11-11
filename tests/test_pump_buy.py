@@ -153,9 +153,17 @@ async def test_hotlist_pump_create_signal_reaches_executor(config,store):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failed',[False,True])
-async def test_finalized_result_updates_position_once(config,store,tmp_path,failed):
+@pytest.mark.parametrize('cache_only',[False,True])
+async def test_finalized_result_updates_position_once(config,store,tmp_path,failed,cache_only):
     key=Keypair()
     cfg,route,oid,builder=setup_order(replace(config,dry_run=False,wallet_keypair=key),store,key)
+    original_builder=builder
+    async def builder(*args):
+        result=await original_builder(*args)
+        if cache_only:result['buyCacheOnly']=True
+        return result
+    with store.db('trading') as c:
+        c.execute('INSERT INTO order_routes VALUES (?,?)',(oid,json.dumps(route.request())))
     notices=Notices()
     rpc=RPC(store,oid);engine=Executor(cfg,store,rpc,notices,Priority(),builder)
     await engine.buy(oid,route)
@@ -195,6 +203,7 @@ async def test_finalized_result_updates_position_once(config,store,tmp_path,fail
         assert '<code>'+route.trade.mint+'</code>' in text
         assert '買入成交' in text and '買入預算:' in text and '實收:' in text
         assert detail['token_amount'] in text
+        assert ('使用已有快取快速買入' in text) is cache_only
 
 
 def test_restart_expires_own_unsigned_orders_only(config,store):
