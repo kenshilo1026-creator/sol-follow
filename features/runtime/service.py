@@ -135,6 +135,9 @@ class Service:
 
     async def process(self,row,rpc):
         process_started=time.monotonic()
+        preparation_timing={}
+        def checkpoint(name):
+            preparation_timing[name]=round((time.monotonic()-process_started)*1000,3)
         queue_wait_ms=round(max(0,time.time()-row.get('first_seen',time.time()))*1000,3)
         raw=self.store.stream_payload(row['signature'])
         if raw is None:
@@ -175,6 +178,7 @@ class Service:
         funding_items=[] if processed else funding_decode(tx,self.config)
         if not processed:funding_candidates(self.store,tx,self.config,funding_items)
         creation=inspect_creates(tx)
+        checkpoint('decoded_ms')
         # Dry create alerts share the entry funding-age gate, but remain
         # independent of quantity/build gates, including provisional receipts.
         if self.config.dry_run:
@@ -206,12 +210,12 @@ class Service:
         backup=self.proofs.create_backup(tx.signature,tx.slot)
         # Preserve the original cache's verified swap hints; this is decoding/
         # prewarming only and cannot call the retired wallet-vote strategy.
-        if live and (self.config.hotlist_commitment!='processed' or processed or backup):
-            for observed in decode_buy_routes(tx):self.quote_builder.observe(observed)
+        warm_swaps=live and (self.config.hotlist_commitment!='processed' or processed or backup)
         if self.config.hotlist_commitment!='processed' or processed or backup:
             for item in creation.creates:
                 route=self.signals.prepare(item,tx,live)
                 if route is not None:pending.append((route,item))
+        checkpoint('qualified_ms')
         for route,item in pending:
             if not self.dev_holdings.start_create(item,tx,route):
                 trade_record(self.store,route.trade,'dev-create','blocked','dev-holdings-not-permitted')
@@ -219,8 +223,10 @@ class Service:
             self.quote_builder.observe(route)
             oid=self.signals.reserve(route)
             if oid:
+                checkpoint('reserved_ms')
                 trade_record(self.store,route.trade,'preparation','ready','create-prepared',
                     {'order':oid,'process_ms':round((time.monotonic()-process_started)*1000,3),
+                     'timing_ms':dict(preparation_timing),
                      'queue_wait_ms':queue_wait_ms,
                      'source':raw.get('_stream',{}).get('source','grpc' if processed else 'http'),
                      'commitment':'processed' if processed else 'confirmed'})
@@ -235,6 +241,10 @@ class Service:
                                                                builder=self.quote_builder)
                 if dev_sell is not None:executor.dev_sell=dev_sell
                 await executor.buy(oid,route)
+        # Swap hints only warm future routes. Do not decode/persist them ahead
+        # of a reserved create buy; its own verified create snapshot is sufficient.
+        if warm_swaps:
+            for observed in decode_buy_routes(tx):self.quote_builder.observe(observed)
         # A live create must reach the cached builder before unrelated funding
         # history/account RPCs. The entry above still requires an existing
         # qualified hotlist wallet and the original source/quantity gates.
@@ -418,7 +428,8 @@ class Service:
                     if fallback is not None:
                         fallback=BackgroundRpc(fallback,cooldown,self.config.funding_alchemy_rps)
                 return ExecutionRpc(primary,fallback,notices=self.notices,lane=name,reads=reads,
-                                    hedge_ms=self.config.execution_hedge_ms if name=='execution' else 0)
+                                    hedge_ms=self.config.execution_hedge_ms if name=='execution' else 0,
+                                    send_parallel=name=='execution' and self.config.execution_send_parallel)
             self.execution_reads=execution_lane(read_session,'execution-reads')
             rpc=self.execution_rpc=execution_lane(session,'execution',self.execution_reads)
             self.background_rpc=BackgroundRpc(Rpc(background_session,self.config.rpc,self.priority,

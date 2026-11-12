@@ -15,6 +15,32 @@ from tests.test_pump_buy import setup_order,RPC
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('non_sol',[False,True])
+@pytest.mark.parametrize('fail',[False,True])
+async def test_swap_hint_warming_runs_after_buy_even_when_buy_fails(config,store,monkeypatch,non_sol,fail):
+    from tests.create_snipe_helpers import setup_create
+    import features.runtime.service as module
+    case=setup_create(config,store,non_sol=non_sol,fail=fail)
+    decoded=[];warmed=[]
+    sentinel=object()
+    original=case.service.quote_builder.observe
+    def decode(tx):
+        assert len(case.calls)==1, 'background swap decoding blocked entry'
+        decoded.append(tx.signature)
+        return [sentinel]
+    def observe(route):
+        if route is sentinel:warmed.append(route)
+        else:original(route)
+    monkeypatch.setattr(module,'decode_buy_routes',decode)
+    monkeypatch.setattr(case.service.quote_builder,'observe',observe)
+    await case.service.process(case.row,case.rpc)
+    assert decoded==[case.item.signature] and warmed==[sentinel]
+    detail=json.loads(store.rows('audit',"SELECT detail FROM decisions WHERE stage='preparation'")[0]['detail'])
+    marks=detail['timing_ms']
+    assert 0<=marks['decoded_ms']<=marks['qualified_ms']<=marks['reserved_ms']<=detail['process_ms']
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('outcome',['ready','fork','expired','dev-rejected','confirmed','dev-sale'])
 async def test_buy_without_ack_rechecks_source_and_dev_after_build(config,store,outcome):
     key=Keypair()

@@ -74,6 +74,7 @@ class Executor:
         stage='precheck'
         signature=None
         submit_started_at=submit_ack_at=None
+        send_diagnostics={}
         self.priority.active+=1
         try:
             if self.store.rows('trading',"SELECT 1 FROM positions WHERE mint=? AND mode=? AND amount!='0'",(row['mint'],row['mode'])):
@@ -192,8 +193,11 @@ class Executor:
             submit_started_at=time.time()
             # Preflight stays disabled for either a checked simulation or an
             # explicitly configured cache-only buy. Freshness/durability still gate submission.
-            response=await self.rpc.call('sendTransaction',[raw,{'encoding':'base64','skipPreflight':True,
-                'preflightCommitment':self.config.hotlist_commitment,'maxRetries':0,'minContextSlot':route.trade.slot}])
+            send_params=[raw,{'encoding':'base64','skipPreflight':True,
+                'preflightCommitment':self.config.hotlist_commitment,'maxRetries':0,'minContextSlot':route.trade.slot}]
+            if hasattr(self.rpc,'send_transaction'):
+                response=await self.rpc.send_transaction(send_params,send_diagnostics)
+            else:response=await self.rpc.call('sendTransaction',send_params)
             submit_ack_at=time.time()
             mark('submit_ack_ms')
             if response!=signature:
@@ -201,6 +205,7 @@ class Executor:
             self.store.update_order(oid,state='submitted')
             trade_record(self.store,route.trade,'execution','submitted','submitted',{'order':oid,'buy_signature':signature,'timing_ms':timings,
                           'simulation_source':simulation_source,'builder_timing':builder_timing,'build_diagnostics':build_diagnostics,'skip_preflight':True,
+                          'send_diagnostics':send_diagnostics,
                           'submit_started_at':submit_started_at,'submit_ack_at':submit_ack_at})
             self.notices.emit('buy submitted',{'order':oid,'signature':signature,'mint':row['mint']})
             if hasattr(self,'dev_exit'):self.dev_exit.wake.set()
@@ -221,6 +226,7 @@ class Executor:
                 self.fail_buy(oid,failure_reason(exc))
             trade_record(self.store,route.trade,'execution','unknown' if signed else 'failed',failure_reason(exc),
                          {'order':oid,'execution_stage':stage,'signed':signed,'buy_signature':signature,'timing_ms':timings,
+                          'send_diagnostics':send_diagnostics,
                           'simulation_source':simulation_source,'builder_timing':builder_timing,'build_diagnostics':build_diagnostics,
                           'submit_started_at':submit_started_at,'submit_ack_at':submit_ack_at,
                           'signal_age_s':time.time()-route.trade.time,'signal_max_age_s':self.config.signal_age,

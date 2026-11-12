@@ -8,6 +8,24 @@ const rows=name=>Object.fromEntries(Object.entries(require('../fixtures/'+name).
   .map(([k,v])=>[k,{...v,owner:pk(v.owner),data:Buffer.from(v.data[0],'base64')}]));
 function hint(input,launchpad,config){return {version:1,slot:input.minSlot,mint:input.mint,
   quoteMint:input.quoteMint,pool:input.pool,launchpad,...(config?{config}:{})};}
+test('reused address derivations never bypass changed hint bindings',()=>{
+  const pump=require('@pump-fun/pump-sdk');
+  const mint=key();
+  const input={route:'pump_native_curve',mint:mint.toBase58(),quoteMint:spl.NATIVE_MINT.toBase58(),
+    pool:pump.bondingCurvePda(mint).toBase58(),minSlot:100};
+  input.createHint=hint(input,'pump.fun');
+  assert.equal(fast.hint(input),input.createHint);
+  assert.equal(fast.hint(input),input.createHint);
+  input.createHint.pool=key().toBase58();assert.equal(fast.hint(input),null);
+  input.createHint.pool=input.pool;
+  input.createHint.slot=99;assert.equal(fast.hint(input),null);
+  input.createHint.slot=100;
+  input.mint=key().toBase58();input.createHint.mint=input.mint;
+  assert.equal(fast.hint(input),null);
+  input.pool=pump.bondingCurvePda(pk(input.mint)).toBase58();input.createHint.pool=input.pool;
+  assert.equal(fast.hint(input),input.createHint);
+  input.route='unknown';assert.equal(fast.hint(input),null);
+});
 test('Pump create skips ATA read, keeps exact budget/minOut and idempotent setup',async()=>{
   const a=require('../fixtures/pump_native_multi_buy.json').transaction.message.instructions[3].accounts;
   const values=rows('pump_native_accounts.json'),curve=values[a[3]].data;

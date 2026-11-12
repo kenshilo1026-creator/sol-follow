@@ -137,3 +137,48 @@ Dry-run, sell and sweep continue to simulate. Set
 `SOL_BUY_SKIP_SIMULATION=false` to restore the existing buy simulation and reuse
 flow. All submission still uses the original source minContextSlot and no
 preflight duplication. Nothing in this change submits a trade or deploys a VPS.
+
+## Local preparation work (2026-11-12)
+
+Swap-route decoding used only to warm future quote recipes now runs after the
+create entry attempt. It still runs when entry is rejected, and non-SOL quote
+warming remains enabled. Create qualification, source snapshots, reservations,
+dev protection and durable signed bytes retain their original checks.
+
+The preparation audit adds cumulative `timing_ms.decoded_ms`, `qualified_ms`
+and `reserved_ms`, measured from service processing start. Subtract successive
+checkpoints for stage durations; they are not independent elapsed times.
+
+Node reuses the derived pool address within one request, while rechecking hint
+bindings on every use. Changing mint/quote/launchpad recomputes the derivation;
+no account data, reserves or signed transaction is shared across requests.
+Fixed event/account discriminators are computed at module load. Actual VPS
+latency improvement requires post-deployment audits, not the offline test times.
+
+## Simultaneous signed broadcast (2026-11-12)
+
+`SOL_EXECUTION_SEND_PARALLEL=true` (default) schedules both configured execution
+RPCs immediately for signed broadcasts, including buys and dev exits. It only
+sends the same durable bytes/signature with the original minContextSlot and
+preflight policy. Chain verification and endpoint cooldowns still apply; a
+single configured endpoint sends once. Reads and SDK simulations retain their
+existing policy. No new provider, tip or fee is introduced.
+
+The first matching signature ACK wins. Invalid/error replies do not cancel a
+still-pending peer; unfinished calls are cancelled after success or caller
+cancellation. Cancellation does not prove that a provider never broadcast the
+transaction. With no valid ACK the executor retains the signed order as unknown
+and reconciles that signature rather than signing a replacement.
+
+Buy execution audit now includes request-local `send_diagnostics`: `mode`,
+`winner`, `ack_ms`, and per-provider `started_ms`, `send_started_ms`,
+`finished_ms`, `outcome`. Times are cumulative from broadcast dispatch, and an
+accepted ACK is not a landing timestamp. Diagnostics contain provider labels,
+not endpoint URLs, raw transactions or error messages. Health also exposes
+`send_parallel` and the existing per-provider win counters.
+
+Set `SOL_EXECUTION_SEND_PARALLEL=false` to restore `SOL_EXECUTION_HEDGE_MS`
+(75 ms by default); with parallel disabled, hedge 0 means sequential fallback.
+Compare `send_diagnostics`, receive-to-submit latency and `slot_delta` over
+multiple live audits after deployment. The offline delayed-provider tests
+measure ACK latency only and submit no network transactions.

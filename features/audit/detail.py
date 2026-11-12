@@ -4,7 +4,7 @@ import json
 LIMIT = 8000
 PRIORITY = ('order','execution_stage','signed','buy_signature','slot','chain_time','side',
             'signal_age_s','signal_max_age_s','simulation_details','sdk_exception','timing_ms',
-            'builder_diagnostics','build_diagnostics','rpc_details','simulation_source',
+            'send_diagnostics','builder_diagnostics','build_diagnostics','rpc_details','simulation_source',
             'submit_started_at','submit_ack_at','source_proof','builder_timing')
 NESTED_PRIORITY = ('exception','category','code','phase','reason','custom_code','failed_program',
                    'anchor_code','anchor_number','transaction_error','instruction_error','instruction_index',

@@ -6,6 +6,8 @@ const crypto=require('node:crypto');
 const pumpEvents=require('./pump-create-events.cjs');
 const {PROGRAM,PLATFORM}=require('./stonk.cjs');
 const pk=x=>new web3.PublicKey(x),disc=(ns,n)=>crypto.createHash('sha256').update(ns+':'+n).digest().subarray(0,8);
+const CREATE=disc('event','CreateEvent'),TRADE=disc('event','TradeEvent'),EXTEND=disc('event','ExtendAccountEvent');
+const CURVE=disc('account','BondingCurve'),POOL_CREATE=disc('event','PoolCreateEvent'),POOL_STATE=disc('account','PoolState');
 const bn=x=>BigInt(x.toString());
 function requireValue(ok){if(!ok)throw Error('local-create-ineligible');}
 function row(owner,data){return {owner,executable:false,lamports:0,data,rentEpoch:0};}
@@ -27,7 +29,7 @@ function mintRow(input,supply,fee){
   return row(token,data);
 }
 function pumpRows(input,s,events){
-  const createDisc=disc('event','CreateEvent'),tradeDisc=disc('event','TradeEvent');
+  const createDisc=CREATE,tradeDisc=TRADE;
   let initial,last,reserves,count=0,retained=0n,opaque=false;
   const actions=s.eventInstructions;
   requireValue(actions===undefined||Array.isArray(actions)&&actions.length===events.length);
@@ -53,7 +55,7 @@ function pumpRows(input,s,events){
       }
       requireValue(last.mint.toBase58()===input.mint&&last.creator.toBase58()===s.creator
         &&pump.normalizeQuoteMint(last.quoteMint).toBase58()===input.quoteMint&&!last.mayhemMode);
-    }else if(data.subarray(0,8).equals(disc('event','ExtendAccountEvent'))){
+    }else if(data.subarray(0,8).equals(EXTEND)){
       requireValue(initial&&actions?.[index]==='ExtendAccount'&&data.length===96
         &&pk(data.subarray(8,40)).toBase58()===input.pool
         &&data.readBigUInt64LE(80)>data.readBigUInt64LE(72));
@@ -82,7 +84,7 @@ function pumpRows(input,s,events){
   }
   // Quote-only legacy view. Retained V3 fees are NOT liquidity and are not
   // fabricated as zero in a full modern account; this row never leaves this build.
-  const d=Buffer.alloc(125);disc('account','BondingCurve').copy(d);
+  const d=Buffer.alloc(125);CURVE.copy(d);
   [vt,vq,rt,rq,supply].forEach((n,i)=>d.writeBigUInt64LE(n,8+i*8));
   putKey(d,49,s.creator);putKey(d,83,input.quoteMint);d.writeBigUInt64LE(bn(initial.creatorFeeBps),115);
   requireValue(bn(initial.creatorFeeBps)===BigInt(s.flags.creator_fee_bps||0));
@@ -91,11 +93,11 @@ function pumpRows(input,s,events){
 function stonkRows(input,s,events){
   let created=false,last,count=0;
   for(const data of events){
-    if(data.subarray(0,8).equals(disc('event','PoolCreateEvent'))){
+    if(data.subarray(0,8).equals(POOL_CREATE)){
       requireValue(!created&&data.length>=104&&pk(data.subarray(8,40)).toBase58()===input.pool
         &&pk(data.subarray(40,72)).toBase58()===s.creator&&pk(data.subarray(72,104)).toBase58()===s.flags.config);
       created=true;
-    }else if(data.subarray(0,8).equals(disc('event','TradeEvent'))){
+    }else if(data.subarray(0,8).equals(TRADE)){
       requireValue(created&&data.length===147&&pk(data.subarray(8,40)).toBase58()===input.pool
         &&data[144]<=1&&data[145]===0&&data[146]<=1);
       last=data;count++;
@@ -106,7 +108,7 @@ function stonkRows(input,s,events){
   const supply=BigInt(s.flags.supply_raw),total=last.readBigUInt64LE(40),va=last.readBigUInt64LE(48),vb=last.readBigUInt64LE(56);
   const ra=last.readBigUInt64LE(80),rb=last.readBigUInt64LE(88);
   requireValue(total===BigInt(s.flags.total_sell_raw)&&total<supply&&ra<total&&va>ra&&vb>0n);
-  const d=Buffer.alloc(429);disc('account','PoolState').copy(d);d[18]=s.decimals;d[20]=s.flags.migration_type;
+  const d=Buffer.alloc(429);POOL_STATE.copy(d);d[18]=s.decimals;d[20]=s.flags.migration_type;
   [supply,total,va,vb,ra,rb].forEach((n,i)=>d.writeBigUInt64LE(n,21+i*8));
   const pool=pk(input.pool),mint=pk(input.mint),quote=pk(input.quoteMint);
   const vault=token=>web3.PublicKey.findProgramAddressSync([Buffer.from('pool_vault'),pool.toBuffer(),token.toBuffer()],PROGRAM)[0];

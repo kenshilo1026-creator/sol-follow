@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 from copy import deepcopy
 from dataclasses import replace
 
@@ -162,7 +163,8 @@ async def test_cancellation_never_broadcasts_on_backup():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('recovered', [False, True])
 @pytest.mark.parametrize('hedge_ms',[0,5])
-async def test_real_executor_keeps_one_durable_signature_after_ambiguous_send(config, store, recovered, hedge_ms):
+@pytest.mark.parametrize('send_parallel',[False,True])
+async def test_real_executor_keeps_one_durable_signature_after_ambiguous_send(config, store, recovered, hedge_ms,send_parallel):
     _, _, cfg, route, oid, builder, key = await signed_request(replace(config,dry_run=False), store)
     cfg = replace(cfg, dry_run=False, wallet_keypair=key)
     def primary(method, params):
@@ -176,12 +178,16 @@ async def test_real_executor_keeps_one_durable_signature_after_ambiguous_send(co
         assert store.order(oid)['raw'] == params[0]
         return store.order(oid)['signature'] if recovered else RpcError('HTTP-503')
     a, b = Client(primary), Client(backup)
-    router = ExecutionRpc(a, b, hedge_ms=hedge_ms)
+    router = ExecutionRpc(a, b, hedge_ms=hedge_ms,send_parallel=send_parallel)
     executor = Executor(cfg, store, router, Notices(), Priority(), builder=builder)
     await executor.buy(oid, route)
     row = store.order(oid)
     assert row['state'] == ('submitted' if recovered else 'unknown')
     assert row['raw'] and row['signature']
+    if send_parallel:
+        audit=json.loads(store.rows('audit',"SELECT detail FROM decisions WHERE stage='execution'")[-1]['detail'])
+        assert audit['send_diagnostics']['mode']=='parallel'
+        assert len(audit['send_diagnostics']['attempts'])==2
     assert [p for m,p in a.calls if m=='sendTransaction'] == [p for m,p in b.calls if m=='sendTransaction']
     # Unknown/expired cannot release the reservation or construct a replacement.
     unknown = {'context':{'slot':route.trade.slot+10}, 'value':[None]}
@@ -219,6 +225,8 @@ async def test_runtime_lanes_share_real_cooldown_but_isolate_activity(config, st
     service.priority.cooldown[service.config.rpc] = float('inf')
     service.priority.active = 1
     reader = service.execution_reads
+    assert service.execution_rpc.send_parallel is True
+    assert reader.send_parallel is False
     assert reader.providers[0].public.session is not service.background_rpc.public.session
     assert reader.providers[0].public.priority is not service.priority
     assert service.execution_rpc.providers[0].priority is not reader.providers[0].public.priority
@@ -261,7 +269,8 @@ async def test_hedge_slow_primary_cancelled_without_cooling_and_identical_bytes(
 
 
 @pytest.mark.asyncio
-async def test_hedge_invalid_backup_does_not_cancel_primary(config,store):
+@pytest.mark.parametrize('send_parallel',[False,True])
+async def test_hedge_invalid_backup_does_not_cancel_primary(config,store,send_parallel):
     raw,signature,*_=await signed_request(config,store)
     release=asyncio.Event()
     class Primary(Client):
@@ -272,13 +281,14 @@ async def test_hedge_invalid_backup_does_not_cancel_primary(config,store):
         async def call(self,method,params):
             if method!='getGenesisHash':release.set()
             return await super().call(method,params)
-    rpc=ExecutionRpc(Primary(signature),Backup('wrong-signature'),hedge_ms=5)
+    rpc=ExecutionRpc(Primary(signature),Backup('wrong-signature'),hedge_ms=5,send_parallel=send_parallel)
     assert await asyncio.wait_for(rpc.call('sendTransaction',[raw,{'encoding':'base64'}]),1)==signature
     assert rpc.snapshot()['send_primary_wins']==1
 
 
 @pytest.mark.asyncio
-async def test_hedge_cancellation_cleans_up_both_requests(config,store):
+@pytest.mark.parametrize('send_parallel',[False,True])
+async def test_hedge_cancellation_cleans_up_both_requests(config,store,send_parallel):
     raw,signature,*_=await signed_request(config,store)
     started=[asyncio.Event(),asyncio.Event()];cancelled=[]
     class Slow(Client):
@@ -288,7 +298,7 @@ async def test_hedge_cancellation_cleans_up_both_requests(config,store):
             started[self.index].set()
             try:await asyncio.Future()
             finally:cancelled.append(self.index)
-    rpc=ExecutionRpc(Slow(0),Slow(1),hedge_ms=5)
+    rpc=ExecutionRpc(Slow(0),Slow(1),hedge_ms=5,send_parallel=send_parallel)
     task=asyncio.create_task(rpc.call('sendTransaction',[raw,{'encoding':'base64'}]))
     await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)),1)
     task.cancel()
@@ -298,12 +308,13 @@ async def test_hedge_cancellation_cleans_up_both_requests(config,store):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('blocked',['wrong-chain','cooling','429'])
-async def test_hedge_preserves_provider_gates(config,store,blocked):
+@pytest.mark.parametrize('send_parallel',[False,True])
+async def test_hedge_preserves_provider_gates(config,store,blocked,send_parallel):
     import time
     raw,signature,*_=await signed_request(config,store)
     primary=Client(RpcError('HTTP-429') if blocked=='429' else signature,
                    genesis=str(Hash.new_unique()) if blocked=='wrong-chain' else MAINNET)
-    rpc=ExecutionRpc(primary,Client(signature),hedge_ms=5)
+    rpc=ExecutionRpc(primary,Client(signature),hedge_ms=5,send_parallel=send_parallel)
     if blocked=='cooling':rpc.cooldown[0]=time.monotonic()+60
     assert await rpc.call('sendTransaction',[raw,{'encoding':'base64'}])==signature
     sends=[method for method,_ in primary.calls if method=='sendTransaction']
@@ -318,3 +329,81 @@ def test_hedge_configuration_reaches_sdk_and_can_be_disabled(tmp_path):
     assert load(tmp_path,env={}).execution_hedge_ms==75
     for value in ['-1','1001','nan']:
         with pytest.raises(ValueError):load(tmp_path,env={'SOL_EXECUTION_HEDGE_MS':value})
+
+
+def test_parallel_send_default_and_explicit_rollback(tmp_path):
+    (tmp_path/'cex_addresses.json').write_text('{"exchanges":{}}')
+    assert load(tmp_path,env={}).execution_send_parallel is True
+    assert load(tmp_path,env={'SOL_EXECUTION_SEND_PARALLEL':'false'}).execution_send_parallel is False
+
+
+@pytest.mark.asyncio
+async def test_parallel_sends_identical_bytes_before_either_ack(config,store):
+    raw,signature,*_=await signed_request(config,store)
+    entered=[asyncio.Event(),asyncio.Event()]
+    class Endpoint(Client):
+        def __init__(self,index):super().__init__(signature);self.index=index
+        async def call(self,method,params):
+            if method=='sendTransaction':
+                entered[self.index].set()
+                await entered[1-self.index].wait()
+            return await super().call(method,params)
+    a,b=Endpoint(0),Endpoint(1)
+    rpc=ExecutionRpc(a,b,hedge_ms=1000,send_parallel=True)
+    params=[raw,{'encoding':'base64','skipPreflight':True,'minContextSlot':123,'maxRetries':0}]
+    evidence={}
+    assert await asyncio.wait_for(rpc.send_transaction(params,evidence),.5)==signature
+    assert [p for m,p in a.calls if m=='sendTransaction']==[params]
+    assert [p for m,p in b.calls if m=='sendTransaction']==[params]
+    assert evidence['mode']=='parallel' and len(evidence['attempts'])==2
+    assert evidence['winner'] in ('primary','fallback')
+    assert all('send_started_ms' in row and 'finished_ms' in row for row in evidence['attempts'])
+
+
+@pytest.mark.asyncio
+async def test_parallel_single_provider_and_read_methods_do_not_fan_out(config,store):
+    raw,signature,*_=await signed_request(config,store)
+    one=Client(signature)
+    assert await ExecutionRpc(one,send_parallel=True).send_transaction([raw,{'encoding':'base64'}])==signature
+    backup=Client(100)
+    assert await ExecutionRpc(Client(100),backup,send_parallel=True).call('getSlot',[])==100
+    assert not backup.calls
+
+
+@pytest.mark.asyncio
+async def test_parallel_diagnostics_are_request_local(config,store):
+    import json
+    raw,signature,*_=await signed_request(config,store)
+    first,second={},{}
+    rpc=ExecutionRpc(Client(signature),Client(RpcError('https://private/key')),send_parallel=True)
+    await asyncio.gather(*(rpc.send_transaction([raw,{'encoding':'base64'}],d) for d in (first,second)))
+    assert first['attempts'] is not second['attempts']
+    assert 'private' not in json.dumps(first) and raw not in json.dumps(first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('primary_ms,backup_ms',[(250,20),(20,80)])
+async def test_parallel_latency_comparison(config,store,primary_ms,backup_ms):
+    """Offline ACK comparison only: artificial provider delays, no network/trades."""
+    import time
+    from statistics import median
+    raw,signature,*_=await signed_request(config,store)
+    class Delayed(Client):
+        def __init__(self,delay):super().__init__(signature);self.delay=delay
+        async def call(self,method,params):
+            if method=='sendTransaction':await asyncio.sleep(self.delay/1000)
+            return await super().call(method,params)
+    results={}
+    for parallel in (False,True):
+        samples=[]
+        for _ in range(5):
+            router=ExecutionRpc(Delayed(primary_ms),Delayed(backup_ms),hedge_ms=75,send_parallel=parallel)
+            evidence={};began=time.monotonic()
+            assert await router.send_transaction([raw,{'encoding':'base64'}],evidence)==signature
+            samples.append((time.monotonic()-began)*1000)
+            # Scheduler load/timer granularity can affect races; correctness
+            # depends on a valid ACK, not a fragile wall-clock winner assertion.
+            assert evidence['winner'] in ('primary','fallback')
+            if parallel:assert len(evidence['attempts'])==2
+        results['parallel' if parallel else 'hedged']=round(median(samples),3)
+    print(f'OFFLINE ACK primary={primary_ms}ms fallback={backup_ms}ms median={results}')

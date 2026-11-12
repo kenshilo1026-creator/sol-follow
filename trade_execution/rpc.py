@@ -16,8 +16,9 @@ READ_METHODS = {'getSignatureStatuses', 'getTransaction', 'getBlockHeight'}
 
 
 class ExecutionRpc:
-    def __init__(self, primary, fallback=None, *, notices=None, lane='execution', reads=None, hedge_ms=0):
+    def __init__(self, primary, fallback=None, *, notices=None, lane='execution', reads=None, hedge_ms=0, send_parallel=False):
         self.hedge_ms = hedge_ms
+        self.send_parallel = send_parallel
         self.send_hedges = self.send_primary_wins = self.send_fallback_wins = 0
         self.providers = [primary] + ([fallback] if fallback is not None else [])
         self.notices, self.lane, self.reads = notices, lane, reads
@@ -37,7 +38,7 @@ class ExecutionRpc:
         return sum(p.snapshot()['rate_limited'] for p in self.providers)
 
     def snapshot(self):
-        return {'send_hedges':self.send_hedges,'send_primary_wins':self.send_primary_wins,
+        return {'send_parallel':self.send_parallel,'send_hedges':self.send_hedges,'send_primary_wins':self.send_primary_wins,
                 'send_fallback_wins':self.send_fallback_wins,'calls': self.calls, 'rate_limited': self.limited,
                 'fallback_recovered': self.recovered, 'unavailable': self.unavailable,
                 'providers': len(self.providers), 'verified_providers': len(self.verified),
@@ -93,22 +94,36 @@ class ExecutionRpc:
             self.notices.emit('trading RPC unavailable', {'lane': self.lane, 'method': method},
                 alert=alert, key=f'rpc-{self.lane}-{method}-'+('alert' if alert else 'local'), interval=60)
 
-    async def send_hedged(self, params, signature):
+    async def send_hedged(self, params, signature, diagnostics=None):
         # Every attempt broadcasts the same durable signed bytes. Losing an ACK
         # is ambiguous, never permission to build/sign a replacement transaction.
+        evidence=diagnostics if diagnostics is not None else {}
+        evidence.update(mode='parallel' if self.send_parallel else 'hedged',attempts=[])
+        began=time.monotonic()
+        def elapsed():return round((time.monotonic()-began)*1000,3)
         async def attempt(index):
+            detail={'provider':'fallback' if index else 'primary','started_ms':elapsed(),'outcome':'pending'}
+            evidence['attempts'].append(detail)
             try:
                 await self.verify(index)
+                detail['send_started_ms']=elapsed()
                 result=await self.providers[index].call('sendTransaction',copy.deepcopy(params))
-                return result if self.valid('sendTransaction',result,params,signature) else None
+                valid=self.valid('sendTransaction',result,params,signature)
+                detail['outcome']='accepted' if valid else 'invalid-response'
+                return result if valid else None
             except asyncio.CancelledError:
+                detail['outcome']='cancelled'
                 raise
             except (RpcError,asyncio.TimeoutError,ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
                 reason=str(exc) if isinstance(exc,RpcError) else ''
                 if (isinstance(exc,asyncio.TimeoutError) or reason.startswith('HTTP-5')
                     or reason.endswith((':TimeoutError',':ClientConnectorError',':ServerDisconnectedError'))):
                     self.cooldown[index]=time.monotonic()+5
+                detail['outcome']='unavailable'
+                detail['error_type']=type(exc).__name__
                 return None
+            finally:
+                detail['finished_ms']=elapsed()
 
         tasks={}
         def start(index):
@@ -118,6 +133,8 @@ class ExecutionRpc:
             result=task.result()
             if result is None:return None
             index=tasks[task]
+            evidence['winner']='fallback' if index else 'primary'
+            evidence['ack_ms']=elapsed()
             if index:
                 self.send_fallback_wins+=1;self.recovered+=1
             else:self.send_primary_wins+=1
@@ -126,13 +143,18 @@ class ExecutionRpc:
         with defer_429_alerts():
             try:
                 primary=start(0)
-                done,_=await asyncio.wait({primary},timeout=self.hedge_ms/1000)
-                if done:
-                    result=accepted(primary)
-                    if result is not None:return result
-                else:self.send_hedges+=1
-                backup=start(1)
-                pending={backup} | (set() if done else {primary})
+                if self.send_parallel:
+                    # Both tasks are scheduled before yielding: no hedge timer.
+                    pending={primary,start(1)}
+                    self.send_hedges+=1
+                else:
+                    done,_=await asyncio.wait({primary},timeout=self.hedge_ms/1000)
+                    if done:
+                        result=accepted(primary)
+                        if result is not None:return result
+                    else:self.send_hedges+=1
+                    backup=start(1)
+                    pending={backup} | (set() if done else {primary})
                 while pending:
                     done,pending=await asyncio.wait(pending,return_when=asyncio.FIRST_COMPLETED)
                     for task in sorted(done,key=lambda task:tasks[task]):
@@ -145,7 +167,10 @@ class ExecutionRpc:
                     if not task.done():task.cancel()
                 await asyncio.gather(*tasks,return_exceptions=True)
 
-    async def call(self, method, params):
+    async def send_transaction(self, params, diagnostics=None):
+        return await self.call('sendTransaction',params,send_diagnostics=diagnostics)
+
+    async def call(self, method, params, *, send_diagnostics=None):
         if not method.startswith('get') and method not in ('simulateTransaction','sendTransaction'):
             raise ValueError('execution-rpc-method-not-supported')
         if self.reads is not None and method in READ_METHODS:
@@ -160,8 +185,8 @@ class ExecutionRpc:
             tx = VersionedTransaction.from_bytes(base64.b64decode(params[0], validate=True))
             tx.verify_and_hash_message()
             signature = str(tx.signatures[0])
-            if self.hedge_ms>0 and len(self.providers)>1:
-                return await self.send_hedged(params,signature)
+            if (self.send_parallel or self.hedge_ms>0) and len(self.providers)>1:
+                return await self.send_hedged(params,signature,send_diagnostics)
         missing = None
         with defer_429_alerts():
             for index, provider in enumerate(self.providers):
