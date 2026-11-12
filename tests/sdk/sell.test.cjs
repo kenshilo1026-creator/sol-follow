@@ -78,6 +78,7 @@ for(const kind of ['pump_native_curve','sol_to_pump_curve','stonk_native_curve',
       async simulateTransaction(){throw Error('quote-must-not-simulate');}});
     assert.equal(monitoring.quotedOut,result.quotedOut);assert.equal(monitoring.transaction,undefined);
     const saved=rows[target.toBase58()];delete rows[target.toBase58()];
+    await assert.rejects(build(input,connection),/sell-balance-unavailable/);
     const spotInput={...input,spotOnly:true,risk:{poolFeeBps:0,totalFeeBps:0,tokenTaxBps:0}};
     const spotConnection={...connection,getLatestBlockhash:async()=>assert.fail('spot blockhash'),
       simulateTransaction:async()=>assert.fail('spot simulation')};

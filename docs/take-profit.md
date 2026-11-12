@@ -112,3 +112,15 @@ sells; after partial profit-taking they sell only the remaining recorded positio
 Telegram reports submitted/finalized/unknown/deferred outcomes. Polling every five
 seconds is an interval, not a guaranteed execution deadline: RPC, migration,
 liquidity and transaction confirmation can delay a stop or profit exit.
+
+## External sales and empty positions
+
+Take-profit invokes the finalized owner-wide balance check after an unsigned
+`sell-balance-unavailable` failure. Its failed unsigned sell reservation is
+released before checking; a signed or unknown sell is never retired this way.
+Verified zero closes the local position and watches, suppressing the deferred
+alert and subsequent retries without marking a profit rule filled or inventing
+sale proceeds. Positive, stale, malformed or unavailable balances retain the
+position. This recovery adds reads only on the balance-error path, not on buys
+or every spot-price poll. A closed source ATA uses the same balance-error
+category and still requires independent zero verification.

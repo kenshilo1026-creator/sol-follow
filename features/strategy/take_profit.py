@@ -13,8 +13,9 @@ from chain_common.primitives import WSOL
 from chain_common.transaction import Tx
 from features.strategy.positions import load_rules, select_rule
 from features.strategy.market_index import SCALE, register_fill
+from features.strategy.startup_positions import retire_empty_position
 from features.funding.work import WalletFlights
-from trade_execution.builder import build_sell, spot_index
+from trade_execution.builder import BuildError, build_sell, spot_index
 from features.notifications.buy_failures import fee_context
 from trade_execution.quote_sweep import enqueue, recipe_for
 
@@ -126,6 +127,15 @@ class TakeProfit:
             or int(result['amount'])!=amount or not 0<int(result['minOut'])<=int(result['quotedOut'])):
             raise ValueError('invalid-take-profit-quote')
 
+    async def retire_balance_failure(self,exc,position):
+        # SDK insufficient/frozen/missing ATA is not proof of zero. Only the
+        # independent finalized owner-wide read may retire an external sale.
+        if not isinstance(exc,BuildError) or str(exc)!='sell-balance-unavailable':return False
+        if not await retire_empty_position(self.config,self.store,self.reconcile_rpc,self.notices,position['mint']):
+            return False
+        self.watch_addresses()
+        return True
+
     async def submit(self,position,request,rid,amount,*,entry_index):
         oid=self.store.reserve(self.config,position['mint'],position['pool'],amount,'sell',rid,reason=MARKER)
         if not oid:return
@@ -174,6 +184,9 @@ class TakeProfit:
         except Exception as exc:
             if signed:self.store.update_order(oid,state='unknown')
             else:self.store.fail_order(oid,'take-profit-build-failed')
+            # Release our unsigned reservation first; signed/ambiguous orders
+            # must retain their normal reconciliation and may never be pruned.
+            if not signed and await self.retire_balance_failure(exc,position):return
             self.notice('take profit unknown' if signed else 'take profit deferred',position,order=oid,
                         reason=reason(exc),**fee_context(exc,self.config))
         finally:
@@ -304,6 +317,7 @@ class TakeProfit:
                         self.dirty.add(pos['mint'])
                 except asyncio.CancelledError:raise
                 except Exception as exc:
+                    if await self.retire_balance_failure(exc,pos):continue
                     self.notice('take profit deferred',pos,reason=reason(exc),**fee_context(exc,self.config))
 
     async def run(self):

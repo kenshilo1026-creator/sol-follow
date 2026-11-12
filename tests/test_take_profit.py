@@ -68,6 +68,83 @@ def position(store):return store.rows('trading','SELECT * FROM positions')[0]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('phase',['quote','build'])
+@pytest.mark.parametrize('kind',['closed-ata','zero-ata'])
+async def test_manual_sale_retires_take_profit_and_stops_retries(config,store,phase,kind):
+    from tests.test_manual_position_exit import BalanceRpc
+    from trade_execution.builder import BuildError
+    engine,_,_,_,buy_id=await setup(config,store)
+    mint=position(store)['mint']
+    reader=BalanceRpc(engine.config.wallet_address,mint,None if kind=='closed-ata' else '0')
+    engine.reconcile_rpc=reader
+    with store.db('trading') as c:
+        c.execute('INSERT OR IGNORE INTO dev_sell_watches VALUES (?,?,?)',(buy_id,address(),99))
+    attempts=[]
+    async def unavailable(*args):
+        attempts.append(1)
+        raise BuildError('sell-balance-unavailable')
+    if phase=='quote':engine.quoter=unavailable
+    else:engine.builder=unavailable
+    await engine.once()
+    assert position(store)['amount']=='0' and position(store)['rules']=='{}'
+    assert store.order(buy_id)['state']=='finalized'
+    assert not store.rows('trading','SELECT * FROM dev_sell_watches')
+    assert not engine.rpc.sends
+    assert not any(args[0]=='take profit deferred' for args,_ in engine.notices.items)
+    assert all(row['state']=='failed' and row['signature'] is None for row in sells(store))
+    assert mint not in engine.watch_addresses() and mint not in engine.next
+    engine.next.clear();await engine.once()
+    assert attempts==[1] and len(reader.calls)==2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case',['positive','rpc-error','old-context','unknown-buy','pending-sell','changed-position'])
+async def test_balance_failure_does_not_erase_unknown_or_remaining_tokens(config,store,case):
+    from tests.test_manual_position_exit import BalanceRpc
+    from trade_execution.builder import BuildError
+    engine,_,_,_,_=await setup(config,store)
+    mint=position(store)['mint']
+    reader=BalanceRpc(engine.config.wallet_address,mint,'1' if case=='positive' else None)
+    engine.reconcile_rpc=reader
+    if case=='rpc-error':reader.error=RuntimeError('private-rpc-url')
+    if case=='old-context':reader.balance['context']['slot']=99
+    if case=='unknown-buy':reader.status['value']=[None]
+    if case=='changed-position':
+        def mutate():
+            with store.db('trading') as c:c.execute("UPDATE positions SET amount='900',updated=updated+1")
+        reader.mutate=mutate
+    async def unavailable(*args):
+        if case=='pending-sell':
+            with store.db('trading') as c:
+                c.execute("INSERT INTO orders(id,mint,mode,side,state,signature) VALUES ('external',?,?,'sell','unknown','saved')",
+                          (mint,engine.config.mode))
+        raise BuildError('sell-balance-unavailable')
+    engine.builder=unavailable
+    await engine.once()
+    assert int(position(store)['amount'])>0 and not engine.rpc.sends
+    assert any(args[0]=='take profit deferred' for args,_ in engine.notices.items)
+    if case=='pending-sell':assert not reader.calls
+    assert all('private-rpc-url' not in str(args) for args,_ in engine.notices.items)
+
+
+@pytest.mark.asyncio
+async def test_signed_take_profit_balance_error_keeps_unknown_signature(config,store):
+    from tests.test_manual_position_exit import BalanceRpc
+    from trade_execution.builder import BuildError
+    engine,_,_,_,_=await setup(config,store)
+    reader=BalanceRpc(engine.config.wallet_address,position(store)['mint'])
+    engine.reconcile_rpc=reader
+    original=engine.rpc.call
+    async def call(method,params):
+        if method=='sendTransaction':raise BuildError('sell-balance-unavailable')
+        return await original(method,params)
+    engine.rpc.call=call
+    await engine.once()
+    assert sells(store)[0]['state']=='unknown' and sells(store)[0]['signature']
+    assert position(store)['amount']=='1000' and not reader.calls
+
+
+@pytest.mark.asyncio
 async def test_partial_fill_is_atomic_once_and_second_rule_uses_remaining(config,store):
     rules=[('first','profit',{'profit_percent':Decimal(300),'sell_percent':Decimal(20)}),
            ('second','profit',{'profit_percent':Decimal(500),'sell_percent':Decimal(20)})]

@@ -66,6 +66,9 @@ async function buildSell(input,{connection,safeMint,finish,minimums,integer,frac
     }
     return {mint:input.mint,quoteMint:input.quoteMint,spotIndex,indexScale:SCALE.toString(),venue,pool:spotPool};
   }
+  // A manual sale can also close the ATA. Surface the balance category so
+  // Python can verify finalized owner-wide zero instead of retrying forever.
+  if(!rows[3])throw Error('sell-balance-unavailable');
   const before=spl.unpackAccount(target,rows[3],baseProgram);
   if(!before.owner.equals(user)||!before.mint.equals(mint)||before.amount<BigInt(amount.toString())||before.isFrozen)throw Error('sell-balance-unavailable');
   const outBefore=rows[4]?spl.unpackAccount(out,rows[4],quoteProgram):null;
