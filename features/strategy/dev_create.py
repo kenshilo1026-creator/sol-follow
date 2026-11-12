@@ -1,5 +1,4 @@
 """Hotlisted signing dev creates trigger one entry; no wallet-vote threshold."""
-import json
 import time
 
 from chain_common.primitives import WSOL, pubkey
@@ -28,6 +27,8 @@ def create_route(item, tx):
     for key in tables:pubkey(key)
     hint={'version':1,'mint':item.mint,'quoteMint':item.quote_mint,
           'pool':item.pool,'slot':item.slot,'launchpad':item.launchpad}
+    index=tx.raw.get('transactionIndex')
+    if type(index) is int and 0<=index<=2**31-1:hint['transactionIndex']=index
 
     from features.strategy.create_snapshot import capture
     snapshot=capture(item,tx)
@@ -105,14 +106,8 @@ class CreateSignals:
                                   require_processed=self.config.hotlist_commitment=='processed'):
             return None
         oid=self.store.reserve(self.config,trade.mint,trade.pool,self.config.buy_amount,
-            sources=[{'wallet':trade.wallet,'signature':trade.signature,'slot':trade.slot}],check_market_cap=False,allow_pending_dev=False)
-        if oid:
-            with self.store.db('trading') as c:
-                c.execute('PRAGMA synchronous=FULL')
-                c.execute('BEGIN IMMEDIATE')
-                c.execute('INSERT OR IGNORE INTO order_routes VALUES (?,?)',(oid,json.dumps(route.request())))
-                c.execute('INSERT OR IGNORE INTO dev_sell_watches VALUES (?,?,?)',(oid,trade.wallet,trade.slot))
-                c.commit()
+            sources=[{'wallet':trade.wallet,'signature':trade.signature,'slot':trade.slot}],check_market_cap=False,allow_pending_dev=False,
+            reason='atomic-pump-buy-v1',route_request=route.request(),dev_watch=(trade.wallet,trade.slot))
         trade_record(self.store,trade,'dev-create','reserved' if oid else 'blocked',
                      'order-reserved' if oid else 'order-dedup-or-entry-gate',{'order':oid})
         return oid

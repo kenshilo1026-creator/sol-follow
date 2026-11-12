@@ -8,6 +8,7 @@ from solders.transaction import VersionedTransaction
 from solders.hash import Hash
 from chain_common.public_rpc import defer_429_alerts
 from chain_common.rpc import RpcError
+from chain_common.send_diagnostics import failure as send_failure
 from features.funding.confirmation_rpc import ConfirmationRpc
 from features.funding.rpc import FundingRpc
 
@@ -28,6 +29,7 @@ class ExecutionRpc:
         self.recovered = self.unavailable = 0
         self.outages = {}
         self.cooldown = {}
+        self.send_health = {}
 
     @property
     def calls(self):
@@ -38,7 +40,7 @@ class ExecutionRpc:
         return sum(p.snapshot()['rate_limited'] for p in self.providers)
 
     def snapshot(self):
-        return {'send_parallel':self.send_parallel,'send_hedges':self.send_hedges,'send_primary_wins':self.send_primary_wins,
+        return {'send_health':copy.deepcopy(self.send_health),'send_parallel':self.send_parallel,'send_hedges':self.send_hedges,'send_primary_wins':self.send_primary_wins,
                 'send_fallback_wins':self.send_fallback_wins,'calls': self.calls, 'rate_limited': self.limited,
                 'fallback_recovered': self.recovered, 'unavailable': self.unavailable,
                 'providers': len(self.providers), 'verified_providers': len(self.verified),
@@ -50,7 +52,7 @@ class ExecutionRpc:
     async def verify(self, index):
         async with self.locks[index]:
             if time.monotonic() < self.cooldown.get(index, 0):
-                raise RpcError('endpoint-cooling')
+                raise RpcError('endpoint-cooling',details={'cooldown_remaining_ms':round((self.cooldown[index]-time.monotonic())*1000),'cooldown_scope':'router'})
             if index in self.rejected:
                 raise RpcError('execution-provider-wrong-chain')
             if index not in self.verified:
@@ -100,6 +102,7 @@ class ExecutionRpc:
         evidence=diagnostics if diagnostics is not None else {}
         evidence.update(mode='parallel' if self.send_parallel else 'hedged',attempts=[])
         began=time.monotonic()
+        completed={}
         def elapsed():return round((time.monotonic()-began)*1000,3)
         async def attempt(index):
             detail={'provider':'fallback' if index else 'primary','started_ms':elapsed(),'outcome':'pending'}
@@ -110,6 +113,7 @@ class ExecutionRpc:
                 result=await self.providers[index].call('sendTransaction',copy.deepcopy(params))
                 valid=self.valid('sendTransaction',result,params,signature)
                 detail['outcome']='accepted' if valid else 'invalid-response'
+                self.send_health[detail['provider']]={'outcome':detail['outcome'],'at':time.time()}
                 return result if valid else None
             except asyncio.CancelledError:
                 detail['outcome']='cancelled'
@@ -121,8 +125,16 @@ class ExecutionRpc:
                     self.cooldown[index]=time.monotonic()+5
                 detail['outcome']='unavailable'
                 detail['error_type']=type(exc).__name__
+                detail.update(send_failure(exc))
+                options=params[1] if len(params)>1 and isinstance(params[1],dict) else {}
+                required=options.get('minContextSlot')
+                if type(required) is int and 0<=required<=2**53-1:detail['required_slot']=required
+                self.send_health[detail['provider']]={k:detail[k] for k in ('outcome','reason','http_status','rpc_code','context_slot','cooldown_remaining_ms','cooldown_scope') if k in detail}
+                self.send_health[detail['provider']]['at']=time.time()
                 return None
             finally:
+                # Sequence avoids clock-resolution ties when both ACKs are ready.
+                completed[index]=len(completed)
                 detail['finished_ms']=elapsed()
 
         tasks={}
@@ -157,7 +169,7 @@ class ExecutionRpc:
                     pending={backup} | (set() if done else {primary})
                 while pending:
                     done,pending=await asyncio.wait(pending,return_when=asyncio.FIRST_COMPLETED)
-                    for task in sorted(done,key=lambda task:tasks[task]):
+                    for task in sorted(done,key=lambda task:completed[tasks[task]]):
                         result=accepted(task)
                         if result is not None:return result
                 self.failure('sendTransaction')

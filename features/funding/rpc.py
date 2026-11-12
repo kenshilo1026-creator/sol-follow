@@ -11,9 +11,10 @@ from chain_common.public_rpc import defer_429_alerts, report_funding_unavailable
 class FundingRpc:
     METHODS = {'getTransaction', 'getAccountInfo', 'getSignaturesForAddress', 'getBlockTime'}
 
-    def __init__(self, public, alchemy=None, *, clock=time.monotonic, prefer_alchemy=False):
+    def __init__(self, public, alchemy=None, *, clock=time.monotonic, prefer_alchemy=False, public_receipts=True):
         self.public, self.alchemy, self.clock = public, alchemy, clock
         self.prefer_alchemy=prefer_alchemy
+        self.public_receipts=public_receipts or alchemy is None
         self.slots = {"public": asyncio.Semaphore(1), "alchemy": asyncio.Semaphore(4)}
         self.generation = {"public": 0, "alchemy": 0}
         self.cooldown = {}
@@ -115,6 +116,8 @@ class FundingRpc:
             return await self.public.call(method, params)
         self.counts['calls'] += 1
         providers=[('public', self.public), ('alchemy', self.alchemy)]
+        if method=='getTransaction' and not self.public_receipts:
+            providers=[('alchemy',self.alchemy)]
         if self.prefer_alchemy and self.alchemy is not None:providers.reverse()
         for index,(label, client) in enumerate(providers):
             if client is None:
@@ -166,7 +169,8 @@ class FundingRpc:
             now=self.clock()
             outage=self.outages.setdefault(method,{'since':now,'notified':False})
             alert=now-outage['since']>60 and not outage['notified']
-            report_funding_unavailable(method,alert=alert)
+            report_funding_unavailable(method,alert=alert,
+                receipt_only=method=='getTransaction' and not self.public_receipts)
             if alert:outage['notified']=True
         return RpcError('funding-rpc-unavailable')
 
@@ -177,7 +181,7 @@ class FundingRpc:
     def snapshot(self):
         providers=[client.snapshot() for client in (self.public,self.alchemy)
                    if client is not None and hasattr(client,'snapshot')]
-        return {**self.counts,'method_counts':[{'source':p.get('source','unknown'),'methods':p.get('methods',{})}
+        return {**self.counts,'public_receipts':self.public_receipts,'method_counts':[{'source':p.get('source','unknown'),'methods':p.get('methods',{})}
                                              for p in providers],'last_failure':{label:dict(detail) for label,detail in self.last_failure.items()},
                 'cooldown_remaining_s':{label:round(max(0,until-self.clock()),1)
                                         for label,until in self.cooldown.items()}}

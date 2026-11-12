@@ -437,10 +437,13 @@ class Service:
             self.funding_history_rpc=(BackgroundRpc(Rpc(background_session,self.config.funding_history_url,self.priority,
                 timeout=self.config.public_timeout,source="alchemy-history"),self.priority,self.config.funding_alchemy_rps)
                 if self.config.alchemy_key else self.background_rpc)
+            from features.runtime.execution_policy import reserve_public_send
+            reserve_send=reserve_public_send(self.config)
             self.funding_rpc=FundingRpc(self.background_rpc,
                 self.funding_history_rpc if self.config.alchemy_key
-                and self.config.funding_history_url != self.config.rpc else None)
-            self.source_history_rpc=FundingRpc(self.background_rpc,self.funding_rpc.alchemy,prefer_alchemy=True)
+                and self.config.funding_history_url != self.config.rpc else None,public_receipts=not reserve_send)
+            self.source_history_rpc=FundingRpc(self.background_rpc,self.funding_rpc.alchemy,prefer_alchemy=True,
+                                              public_receipts=not reserve_send)
             proof_priority=Priority(self.priority.cooldown)
             proof_public=Rpc(proof_session,self.config.rpc,proof_priority,
                              timeout=self.config.public_timeout,source='confirmation')
@@ -465,7 +468,7 @@ class Service:
                 from features.funding.grpc_feed import HotlistFeed
                 self.hotlist_feed=HotlistFeed(self.config,self.store,self.stream_head_rpc,self.notices,discovery)
                 from features.funding.create_feed import CreateFeed
-                self.create_rpc=FundingRpc(proof_public,proof_alchemy)
+                self.create_rpc=FundingRpc(proof_public,proof_alchemy,public_receipts=not reserve_send)
                 self.create_feed=CreateFeed(self.config,self.store,self.create_rpc,self.notices)
             self.executor=Executor(self.config,self.store,rpc,self.notices,self.priority,builder=self.quote_builder,reconcile_rpc=self.execution_reads)
             self.dev_exit=DevExit(self.config,self.store,rpc,self.notices,self.priority,builder=self.quote_builder.sell,
@@ -514,6 +517,7 @@ class Service:
                 'funding_alchemy_rps':self.config.funding_alchemy_rps,
                 'confirmation_alchemy_fallback':self.confirmation_rpc.alchemy is not None,
                 'execution_rpc_fallback':bool(self.config.execution_fallback_url),
+                'public_send_reserved_from_receipts':reserve_send,
                 'execution_rpc_isolated':True,
                 'market_feed_connections':len(self.market_feed.feeds),
                 'buy_trigger':self.config.buy_trigger,

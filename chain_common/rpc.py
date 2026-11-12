@@ -6,7 +6,9 @@ from chain_common.public_rpc import report_429
 
 
 class RpcError(RuntimeError):
-    pass
+    def __init__(self, message, *, details=None):
+        super().__init__(message)
+        self.details = details or {}
 
 
 class Priority:
@@ -25,8 +27,10 @@ class Rpc:
         self.local_cooldown = 0
 
     async def call(self, method, params):
-        if time.monotonic() < max(self.local_cooldown, self.priority.cooldown.get(self.url, 0)):
-            raise RpcError('endpoint-cooling')
+        remaining = max(self.local_cooldown, self.priority.cooldown.get(self.url, 0))-time.monotonic()
+        if remaining > 0:
+            scope='endpoint' if self.priority.cooldown.get(self.url,0)>=self.local_cooldown else 'client'
+            raise RpcError('endpoint-cooling', details={'cooldown_remaining_ms': round(remaining*1000),'cooldown_scope':scope})
         self.calls += 1
         self.methods[method] = self.methods.get(method, 0) + 1
         try:
@@ -56,7 +60,9 @@ class Rpc:
                         self.priority.cooldown[self.url] = time.monotonic()+10
                     elif code == -32005:
                         self.local_cooldown = time.monotonic()+10
-                    raise RpcError(f'{method}:RPC-{code}')
+                    context = body['error'].get('data')
+                    slot = context.get('contextSlot') if isinstance(context, dict) else None
+                    raise RpcError(f'{method}:RPC-{code}', details={'context_slot': slot,'rate_limited':limited})
                 if 'result' not in body:
                     raise RpcError('RPC-missing-result')
                 return body['result']

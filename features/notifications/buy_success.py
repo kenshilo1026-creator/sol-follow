@@ -14,6 +14,8 @@ def context(store,row,tx,wallet,tokens):
             'mode':row['mode'],'wallet':wallet,'tokens':tokens,
             'buy_sol':units(row['amount'],9),'slot':tx.slot,
             'transaction_url':'https://solscan.io/tx/'+row['signature']}
+    index=tx.raw.get('transactionIndex')
+    if type(index) is int and 0<=index<=2**31-1:detail['transaction_index']=index
     decimals={b.get('uiTokenAmount',{}).get('decimals')
               for phase in ('pre','post') for b in tx.meta.get(phase+'TokenBalances') or []
               if b.get('mint')==row['mint'] and b.get('owner')==wallet}
@@ -27,6 +29,9 @@ def context(store,row,tx,wallet,tokens):
     try:
         routes=store.rows('trading','SELECT request FROM order_routes WHERE order_id=?',(row['id'],))
         request=json.loads(routes[0]['request']) if routes else {}
+        hint=request.get('createHint',{}) if isinstance(request,dict) else {}
+        index=hint.get('transactionIndex') if isinstance(hint,dict) else None
+        if type(index) is int and 0<=index<=2**31-1:detail['source_transaction_index']=index
         if isinstance(request,dict) and request.get('buyCacheOnly') is True:
             detail['buy_cache_only']=True
         creates=store.rows('funding','SELECT detail FROM launch_creates WHERE mint=? ORDER BY slot DESC LIMIT 1',(row['mint'],))

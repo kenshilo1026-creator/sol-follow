@@ -38,6 +38,7 @@ def health_log(detail):
             for row in detail.get(lane, {}).get('method_counts', [])
         ]
     result['funding_receipt_reuse'] = detail.get('funding_receipt_reuse', {})
+    result['send_health'] = detail.get('execution_rpc', {}).get('send_health', {})
     reads=detail.get('quote_cache',{}).get('accountReads')
     if isinstance(reads,dict) and reads:result['cache_reads']=reads
     market = detail.get('market_feed', {})
@@ -74,6 +75,15 @@ BUY_TITLES = {
 
 
 def message(kind, detail):
+    if kind=='buy failed on chain':
+        from features.notifications.chain_failures import buy_slippage
+        if buy_slippage(detail.get('chain_details')):
+            return ('[SOL] 超過滑點，買入失敗'
+                    f"\n模式: {detail.get('mode','未知')}\n代幣: {detail['mint']}"
+                    '\n原因: 可買入數量低於設定的最低實收數量'
+                    '\n錯誤碼: Pump 6042 / BuySlippageBelowMinTokensOut'
+                    '\n結果: 鏈上交易失敗，未買入；仍有網路交易費'
+                    f"\n交易簽名: {detail['signature']}\n訂單: {detail['order']}")
     if kind=='holder check unavailable':
         from features.strategy.holder_diagnostics import lines as holder_failure_lines
         failures=holder_failure_lines(detail)

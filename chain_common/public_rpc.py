@@ -48,17 +48,18 @@ def report_429(source,method,transport):
     sink.emit(kind,detail,alert=not _defer_429.get())
 
 
-def report_funding_unavailable(method, *, alert=True):
-    _report_unavailable('funding RPC unavailable','funding-rpc-unavailable',method,alert=alert)
+def report_funding_unavailable(method, *, alert=True, receipt_only=False):
+    _report_unavailable('funding RPC unavailable','funding-rpc-unavailable',method,alert=alert,
+                        reason='receipt-provider-unavailable' if receipt_only else 'public-and-alchemy-unavailable')
 
 
 def report_confirmation_unavailable(method, *, alert=True):
     _report_unavailable('confirmation RPC unavailable','confirmation-rpc-unavailable',method,alert=alert)
 
 
-def _report_unavailable(kind,key,method,*,alert=True):
+def _report_unavailable(kind,key,method,*,alert=True,reason='public-and-alchemy-unavailable'):
     method=method if isinstance(method,str) and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',method) else 'unknown'
-    detail={'method':method,'reason':'public-and-alchemy-unavailable'}
+    detail={'method':method,'reason':reason}
     sink=_sink.get()
     if sink is None:
         logging.getLogger('sol-follow').log(logging.WARNING if alert else logging.INFO,'[SOL] %s %s',kind,detail)

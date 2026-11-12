@@ -582,10 +582,13 @@ class Store:
             c.commit()
         return bool(new)
 
-    def reserve(self, config, mint, pool, amount, side='buy', rule_id='', sources=(), *, check_market_cap=True,allow_pending_dev=True,reason=None):
+    def reserve(self, config, mint, pool, amount, side='buy', rule_id='', sources=(), *, check_market_cap=True,allow_pending_dev=True,reason=None,
+                route_request=None, dev_watch=None):
         key = f'{config.strategy}:{config.mode}:{mint}'
         oid = uuid.uuid4().hex
         with self.db('trading') as c:
+            if route_request is not None or dev_watch is not None:
+                c.execute('PRAGMA synchronous=FULL')
             c.execute('BEGIN IMMEDIATE')
             if side == 'buy':
                 dev=c.execute('SELECT * FROM token_dev_holdings WHERE mint=?',(mint,)).fetchone()
@@ -612,6 +615,10 @@ class Store:
                           [(oid,r['wallet'],r['signature'],r['slot']) for r in sources])
             c.executemany('INSERT OR IGNORE INTO order_sources VALUES (?,?,?)',
                           [(oid,r['signature'],r['slot']) for r in sources])
+            if route_request is not None:
+                c.execute('INSERT INTO order_routes VALUES (?,?)',(oid,json.dumps(route_request)))
+            if dev_watch is not None:
+                c.execute('INSERT INTO dev_sell_watches VALUES (?,?,?)',(oid,*dev_watch))
             c.commit()
         return oid
 

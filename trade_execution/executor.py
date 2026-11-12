@@ -52,16 +52,22 @@ class Executor:
         return self.rejection(route,oid) is None
 
     async def buy(self, oid, route):
+        entered=time.monotonic()
         row=self.store.order(oid)
         if row['state']!='reserved' or row['mode']!=self.config.mode:
             return
-        with self.store.db('trading') as c:
-            c.execute('BEGIN IMMEDIATE')
-            c.execute('INSERT OR IGNORE INTO order_routes VALUES (?,?)',(oid,json.dumps(route.request())))
-            c.execute('UPDATE orders SET reason=?,updated=? WHERE id=?',(MARKER,time.time(),oid))
-            c.commit()
+        # Create reservation already saved the route/watch/marker atomically.
+        # Older and non-create callers retain the initialization path.
+        prepared=(row['reason']==MARKER and self.store.rows('trading',
+                  'SELECT 1 FROM order_routes WHERE order_id=?',(oid,)))
+        if not prepared:
+            with self.store.db('trading') as c:
+                c.execute('BEGIN IMMEDIATE')
+                c.execute('INSERT OR IGNORE INTO order_routes VALUES (?,?)',(oid,json.dumps(route.request())))
+                c.execute('UPDATE orders SET reason=?,updated=? WHERE id=?',(MARKER,time.time(),oid))
+                c.commit()
         began=time.monotonic()
-        timings={}
+        timings={'initialize_ms':round((began-entered)*1000,3)}
         simulation_source=None
         builder_timing=None
         build_diagnostics={}
@@ -177,6 +183,8 @@ class Executor:
             tx=VersionedTransaction(tx.message,[keypair])
             raw=base64.b64encode(bytes(tx)).decode()
             signature=str(tx.signatures[0])
+            mark('signature_ready_ms')
+            journal_started=time.monotonic()
             # FULL durability before sending, including crash between send and
             # response. An ambiguous send never releases the mint reservation.
             with self.store.db('trading') as c:
@@ -185,6 +193,7 @@ class Executor:
                 c.execute("UPDATE orders SET state='signed',raw=?,signature=?,last_height=?,updated=? WHERE id=?",
                           (raw,signature,int(result['lastHeight']),time.time(),oid))
                 c.commit()
+            timings['signed_journal_ms']=round((time.monotonic()-journal_started)*1000,3)
             signed=True
             mark('signed_ms')
             require_fresh()
@@ -268,9 +277,11 @@ class Executor:
         for row,status in zip(rows,result['value']):
             if status and status.get('confirmationStatus')=='finalized':
                 if status.get('err') is not None:
-                    self.fail_buy(row['id'],'finalized-transaction-error')
+                    from features.notifications.chain_failures import finalized_failure
+                    failure=await finalized_failure(self.reconcile_rpc,row['signature'],status)
+                    self.fail_buy(row['id'],failure['reason'])
                     self.notices.emit('buy failed on chain',{'order':row['id'],'mint':row['mint'],'mode':row['mode'],'signature':row['signature'],
-                        'stage':'finalized','reason':'finalized-transaction-error','outcome':'failed'},alert=True)
+                        'stage':'finalized',**failure,'outcome':'failed'},alert=True)
                     continue
                 raw=await self.reconcile_rpc.transaction(row['signature'],commitment='finalized')
                 if raw is None:
