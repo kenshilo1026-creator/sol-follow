@@ -11,9 +11,8 @@ from chain_common.endpoint_cooldown import EndpointCooldowns
 
 
 async def probe(config, max_age=120):
-    endpoints = ([config.blockhash_rpc_http] if config.blockhash_rpc_http else
-                 list(dict.fromkeys(filter(None, (
-                     config.execution_rpc_url, config.execution_fallback_url)))))
+    endpoints = list(dict.fromkeys(filter(None, (
+        config.execution_rpc_url, config.execution_fallback_url))))
     cooldowns = EndpointCooldowns(config.data / 'rpc-cooldowns')
     disabled = set()
     reports = []

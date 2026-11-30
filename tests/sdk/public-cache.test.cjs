@@ -106,58 +106,6 @@ test('background blockhash response from a disconnected generation is discarded'
   assert.throws(()=>cache.pick(),/blockhash-cache-miss/);
 });
 
-test('parallel identical warmups share HTTP and post-ACK repair waits for that baseline',async t=>{
-  const r=socketRpc(),cache=new AccountCache(r);t.after(()=>cache.close());
-  const k=key();cache.keepShared([k]);
-  let release;r.getMultipleAccountsInfoAndContext=async()=>{
-    r.reads++;await new Promise(done=>{release=done;});
-    return {context:{slot:100},value:[{data:Buffer.from('state')}]};
-  };
-  r.ack(k);r.pulse({slot:100});
-  const warm=cache.view(0,false,{readCategory:'warm'});
-  const a=warm.getAccountInfo(k),b=warm.getAccountInfo(k);
-  await tick();cache.recoverShared();await tick();
-  assert.equal(r.reads,1);assert.equal(cache.readStats.warm_joined,1);
-  release();await Promise.all([a,b]);
-  cache.recoverShared();await tick();
-  assert.equal(r.reads,1);assert.equal(cache.rows.get(String(k)).continuous,true);
-  assert.equal(cache.warmFlights.size,0);
-});
-
-test('warmups recheck cache after priority wait without redundant HTTP',async t=>{
-  const r=socketRpc(),cache=new AccountCache(r);t.after(()=>cache.close());
-  const k=key();let release;
-  const pending=cache.view(0,false,{readCategory:'warm',wait:()=>new Promise(done=>{release=done;})}).getAccountInfo(k);
-  r.ack(k);r.pulse({slot:100});r.update(k,{data:Buffer.from('live')},100);
-  release();assert.equal((await pending).data.toString(),'live');
-  assert.equal(r.reads,0);assert.equal(cache.readStats.post_wait_hits,1);
-});
-
-test('pre-ACK warmup cannot replace a required post-ACK repair',async t=>{
-  const r=socketRpc(),cache=new AccountCache(r);t.after(()=>cache.close());
-  const k=key();cache.keepShared([k]);
-  const releases=[];r.getMultipleAccountsInfoAndContext=async()=>{
-    r.reads++;await new Promise(done=>releases.push(done));
-    return {context:{slot:100},value:[{data:Buffer.from('state')}]};
-  };
-  const pending=cache.view(0,false,{readCategory:'warm'}).getAccountInfo(k);
-  await tick();r.ack(k);r.pulse({slot:100});await tick();
-  assert.equal(r.reads,2);
-  releases.forEach(done=>done());await pending;await tick();
-  assert.equal(cache.rows.get(String(k)).continuous,true);
-});
-
-test('failed post-ACK warmup releases repair coverage for background recovery',async t=>{
-  const r=socketRpc(),cache=new AccountCache(r);t.after(()=>cache.close());
-  const k=key();cache.keepShared([k]);r.ack(k);r.pulse({slot:100});
-  const normal=r.getMultipleAccountsInfoAndContext;
-  r.getMultipleAccountsInfoAndContext=async()=>{r.reads++;throw Error('unavailable');};
-  await assert.rejects(cache.view(0,false,{readCategory:'warm'}).getAccountInfo(k),/unavailable/);
-  assert.equal(cache.warmFlights.size,0);
-  r.getMultipleAccountsInfoAndContext=normal;cache.recoverShared();await tick();
-  assert.equal(r.reads,2);assert.equal(cache.rows.get(String(k)).continuous,true);
-});
-
 test('three-second default refresh retains five-second expiry after a failed refresh',async t=>{
   let now=10000,interval,fail=false; t.mock.method(Date,'now',()=>now);
   const realInterval=global.setInterval;

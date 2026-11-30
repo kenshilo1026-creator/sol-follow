@@ -38,8 +38,7 @@ async def test_recovered_429_and_cooldown_reads_do_not_alert(config,store,status
     with rpc_notices(notices):
         assert await reader.transaction('fund')==value
         assert await reader.transaction('fund')==value
-    assert public.calls==1 and alchemy.calls==1
-    assert reader.snapshot()['read_reuse']['receipt_hits']==1
+    assert public.calls==1 and alchemy.calls==2
     rows=queued(notices)
     assert len(rows)==1 and rows[0][0]=='public RPC 429'
     assert rows[0][2] is False  # Still queued for local audit.
@@ -183,9 +182,7 @@ async def test_success_resets_timer_and_rearms_after_an_alert(provider):
         assert await reader.transaction('fund')==recovered.result
         assert reader.outages=={} and combined_alerts(notices)==[]
         recovered.result=None
-        # The successful receipt stays reusable for 10 seconds. Probe the
-        # provider outage again after expiry, then the existing alert window.
-        for stamp,expected in [(69,0),(129,0),(130,1)]:
+        for stamp,expected in [(60,0),(120,0),(121,1)]:
             now[0]=stamp
             with pytest.raises(RpcError):await reader.transaction('fund')
             assert len(combined_alerts(notices))==expected

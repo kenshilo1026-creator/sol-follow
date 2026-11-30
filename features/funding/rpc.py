@@ -1,13 +1,11 @@
 """Bounded public-first reads for funding qualification, never execution."""
 import asyncio
-import copy
 import logging
 import re
 import time
 
 from chain_common.rpc import RpcError
 from chain_common.public_rpc import defer_429_alerts, report_funding_unavailable
-from features.funding.read_reuse import ReadReuse
 
 
 class FundingRpc:
@@ -26,7 +24,6 @@ class FundingRpc:
         self.last_failure = {}
         self.failure_logs = {}
         self.outages = {}
-        self.read_reuse = ReadReuse(clock=clock)
         for label in ('public','alchemy'):
             for kind in ('result_unavailable','errors','cooldown_skips'):
                 self.counts[label+'_'+kind] = 0
@@ -118,10 +115,6 @@ class FundingRpc:
             # Only explicitly supported reads can use this reader's fallback.
             return await self.public.call(method, params)
         self.counts['calls'] += 1
-        params=copy.deepcopy(params)
-        return await self.read_reuse.call(method, params, lambda: self._read(method, params))
-
-    async def _read(self, method, params):
         providers=[('public', self.public), ('alchemy', self.alchemy)]
         if method=='getTransaction' and not self.public_receipts:
             providers=[('alchemy',self.alchemy)]
@@ -188,7 +181,7 @@ class FundingRpc:
     def snapshot(self):
         providers=[client.snapshot() for client in (self.public,self.alchemy)
                    if client is not None and hasattr(client,'snapshot')]
-        return {**self.counts,'read_reuse':dict(self.read_reuse.stats),'public_receipts':self.public_receipts,'method_counts':[{'source':p.get('source','unknown'),'methods':p.get('methods',{})}
+        return {**self.counts,'public_receipts':self.public_receipts,'method_counts':[{'source':p.get('source','unknown'),'methods':p.get('methods',{})}
                                              for p in providers],'last_failure':{label:dict(detail) for label,detail in self.last_failure.items()},
                 'cooldown_remaining_s':{label:round(max(0,until-self.clock()),1)
                                         for label,until in self.cooldown.items()}}

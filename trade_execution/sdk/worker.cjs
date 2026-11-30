@@ -4,19 +4,17 @@ const bootStarted=performance.now();
 const readline=require('node:readline'),web3=require('@solana/web3.js');
 const {build,connectionFor,REASONS}=require('./build.cjs');
 const {AccountCache}=require('./account-cache.cjs');
-const {BlockhashCache,refreshConnection}=require('./blockhash-cache.cjs');
+const {BlockhashCache}=require('./blockhash-cache.cjs');
 const {BackgroundGate}=require('./background-gate.cjs');
 const {quoteMaximumUsd,quoteMinimumUsd}=require('./observed-buy.cjs');
 const {marketCap,ORACLES}=require('./market-cap.cjs');
 const {withReporter}=require('./public-rpc.cjs');
 const createFast=require('./create-fast.cjs');
 const gate=new BackgroundGate();
-let cache,blocks,rpcUrl,blockhashRpcUrl,cacheGeneration,recovery;
+let cache,blocks,rpcUrl,cacheGeneration,recovery;
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const cacheStats=()=>({hits:cache.hits,misses:cache.misses,accounts:cache.rows.size,wsReadWins:cache.wsReadWins,
   accountReads:cache.readStats,blockhashHits:blocks.hits,blockhashMisses:blocks.misses,
-  blockhashRefresh:{dedicated:!!blockhashRpcUrl,host:new URL(blockhashRpcUrl||rpcUrl).hostname,
-    ...blocks.snapshot(),paused:!!recovery?.paused,trading_busy:gate.busy},
   recovery:recovery?.snapshot()});
 const recoveryTimer=setInterval(()=>{
   if(cache&&recovery)recovery.observe(cache.healthy()&&createFast.common.every(k=>cache.rows.get(k.toBase58())?.continuous));
@@ -48,12 +46,11 @@ async function handle(message){
     if(input.operation==='priority'){gate.setTrades(input.active);send({id,result:{priority:input.active}});return;}
     if(!cache){
       rpcUrl=input.rpc;
-      blockhashRpcUrl=input.blockhashRpc||'';
       recovery=new (require('./cache-recovery.cjs').CacheRecovery)({limit:input.cacheMaxFailures,
         state:input.cacheRecoveryState,event:send,stop:()=>cache?.suspend()});
       const rpc=connectionFor({...input,minSlot:0,onSubscriptionFailure:()=>recovery.failure('subscription-failed')});
       cache=new AccountCache(rpc,{...input.cache,recovery,commitment:input.commitment||'confirmed'});
-      blocks=new BlockhashCache(refreshConnection(input,rpc,connectionFor),{...input.blockhashCache,commitment:input.commitment||'confirmed',
+      blocks=new BlockhashCache(rpc,{...input.blockhashCache,commitment:input.commitment||'confirmed',
         isBusy:()=>gate.busy||recovery.paused,head:()=>cache.head,onFailure:()=>recovery.failure('blockhash-failed')});
       cache.onInvalidate=event=>blocks.invalidate(event);
       if(recovery.paused)cache.suspend();
@@ -61,7 +58,6 @@ async function handle(message){
     if(background)recovery.require();
     if(input.operation==='build'&&!input.side&&recovery.paused)throw Error('buy-cache-miss');
     if(input.rpc!==rpcUrl)throw Error('sdk-or-rpc-failed');
-    if((input.blockhashRpc||'')!==blockhashRpcUrl)throw Error('sdk-or-rpc-failed');
     if(!Number.isSafeInteger(input.minSlot)||input.minSlot<0)throw Error('invalid-slot');
     if(cacheGeneration!==input.cacheGeneration){cache.invalidate({subscriptionsLost:false});cacheGeneration=input.cacheGeneration;}
     // Register core settings even if blockhash bootstrap fails; ordinary route

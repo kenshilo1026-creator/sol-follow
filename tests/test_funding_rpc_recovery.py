@@ -61,7 +61,7 @@ def account(slot=1000):
 async def test_healthy_public_does_not_spend_alchemy():
     value=parsed(); public=Client(value); alchemy=Client()
     reader=FundingRpc(public,alchemy)
-    assert await reader.transaction('fund') == value
+    assert await reader.transaction('fund') is value
     assert alchemy.calls==[]
     assert reader.snapshot()['alchemy_attempts']==0
 
@@ -73,7 +73,7 @@ async def test_healthy_public_does_not_spend_alchemy():
 async def test_transaction_missing_or_provider_error_uses_one_recovery(bad):
     value=parsed(); public=Client(bad); alchemy=Client(value)
     reader=FundingRpc(public,alchemy)
-    assert await reader.transaction('fund') == value
+    assert await reader.transaction('fund') is value
     assert public.calls==alchemy.calls
     assert len(alchemy.calls)==1
     assert reader.snapshot()['recovered']==1
@@ -120,7 +120,7 @@ async def test_both_fail_and_cooling_never_returns_zero_history_or_leaks_secret(
     assert 'secret' not in json.dumps(reader.snapshot())
     now[0]=30
     value=parsed(); public.replies.append(value)
-    assert await reader.transaction('fund') == value
+    assert await reader.transaction('fund') is value
     assert len(public.calls)==2 and len(alchemy.calls)==1
 
 

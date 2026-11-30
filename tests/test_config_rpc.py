@@ -30,20 +30,6 @@ def test_blockhash_refresh_three_seconds_and_existing_override(tmp_path):
     with pytest.raises(ValueError):load(root=tmp_path,env={'SOL_BLOCKHASH_REFRESH_MS':'3001'})
 
 
-def test_dedicated_blockhash_does_not_change_history_or_execution(tmp_path):
-    (tmp_path/'cex_addresses.json').write_text('{"exchanges":{}}',encoding='utf-8')
-    original=load(root=tmp_path,env={})
-    endpoint='https://open-platform.nodereal.io/private-test-key/solana/'
-    cfg=load(root=tmp_path,env={'SOL_BLOCKHASH_RPC_HTTP_URL':endpoint})
-    assert original.blockhash_rpc_http==''
-    assert cfg.blockhash_rpc_http==endpoint
-    assert 'private-test-key' not in repr(cfg)
-    assert (cfg.funding_history_url,cfg.execution_rpc_url,cfg.execution_fallback_url)==(
-        original.funding_history_url,original.execution_rpc_url,original.execution_fallback_url)
-    for invalid in ['wss://node.example/key','not-a-url','https:///key']:
-        with pytest.raises(ValueError):load(root=tmp_path,env={'SOL_BLOCKHASH_RPC_HTTP_URL':invalid})
-
-
 @pytest.mark.parametrize('parameter,attribute,field',[
     ('SOL_MAX_QUOTE_TOKEN_TAX_PERCENT','max_quote_token_tax_bps','quoteTokenTaxBps'),
     ('SOL_MAX_TOKEN_TAX_PERCENT','max_token_tax_bps','tokenTaxBps')])
