@@ -173,3 +173,35 @@ A new subscription ACK immediately requests a fresh baseline. Once continuous
 coverage is established, updates use WebSocket and no periodic HTTP refresh is
 added. This targets avoidable foreground account reads; it cannot guarantee
 same-slot inclusion or eliminate simulation and network delivery time.
+
+## Bounded cache recovery
+
+With an Alchemy key, an unset `SOL_EXECUTION_RPC_WS_URL` now selects Alchemy
+streaming WSS when `SOL_RPC_WS_URL` is the public Solana default. Explicit
+execution WSS and custom general WSS URLs retain precedence. HTTP and WSS are
+still separately configurable; changing HTTP alone does not change an explicit WSS.
+
+`SOL_CACHE_MAX_FAILURES` defaults to 5 (range 1–100). WebSocket close/error,
+subscription failures, background baseline failures, bootstrap failures and
+blockhash refresh failures share one cache-wide budget. Failures within one
+second are coalesced, so a single disconnect affecting hundreds of accounts is
+not counted hundreds of times. Reconnects and partial successful reads do not
+reset it; 60 consecutive seconds of healthy slot updates and continuous core
+account snapshots reset it. Unsupported quote routes do not consume this budget.
+
+The first failure alerts Telegram; intermediate failures remain in the log.
+At the limit, a second alert reports that cache account subscriptions, background
+warm/repair HTTP and periodic blockhash refresh are suspended. New buys fail
+closed. In-flight requests can finish, but no new cache background work starts.
+Existing-position exits can still perform fresh HTTP reads and simulations;
+funding, confirmation and other services also continue and can consume CU.
+This is a failure budget, not a total application CU/spending limit.
+
+The pause is latched in the service and survives SDK child replacement. After
+fixing the endpoint, restart the service to clear it. A service restart (including
+an automatic restart of the entire service) starts a new budget. Health includes
+`cache_recovery` while failures are outstanding. No URLs or keys enter alerts.
+
+This transport fix does not make an ineligible create snapshot eligible. Such
+creates still need valid state or remain skipped; neither freshness nor transfer
+tax checks are bypassed.

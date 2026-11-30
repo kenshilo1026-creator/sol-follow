@@ -41,6 +41,8 @@ def health_log(detail):
     result['send_health'] = detail.get('execution_rpc', {}).get('send_health', {})
     reads=detail.get('quote_cache',{}).get('accountReads')
     if isinstance(reads,dict) and reads:result['cache_reads']=reads
+    recovery=detail.get('quote_cache',{}).get('recovery')
+    if isinstance(recovery,dict) and recovery.get('failures'):result['cache_recovery']=recovery
     market = detail.get('market_feed', {})
     if market.get('watched') or market.get('uncovered'):
         result['sell_uncovered'] = market.get('uncovered', 0)
@@ -75,6 +77,18 @@ BUY_TITLES = {
 
 
 def message(kind, detail):
+    if kind in ('cache recovery failed','cache recovery paused','cache recovery restored'):
+        if kind=='cache recovery restored':return '✅ [SOL] 帳戶快取連續健康 60 秒，失敗計數已清零。'
+        reason={'websocket-close':'帳戶 WebSocket 斷線','websocket-error':'帳戶 WebSocket 錯誤',
+                'subscription-failed':'帳戶訂閱失敗','repair-failed':'帳戶快取補讀失敗',
+                'warm-failed':'快取預熱失敗','blockhash-failed':'Blockhash 更新失敗'}.get(detail.get('reason'),'快取更新失敗')
+        paused=kind=='cache recovery paused'
+        return ('⛔ [SOL] 快取失敗達上限，已暫停' if paused else '⚠️ [SOL] 快取更新失敗')+(
+            f"\n原因: {reason}\n失敗次數: {detail.get('failures')}/{detail.get('limit')}\n"+(
+            '已停止帳戶快取訂閱、背景預熱／補讀及 blockhash 定時更新；新買入會跳過。\n'
+            '現有持倉賣出及其他服務仍運行，所需 RPC 仍會計費。\n'
+            '修正端點後，手動重啟 sol-follow 才恢復快取。' if paused else
+            '背景會限次重試；連續健康 60 秒才清零，達上限後需手動重啟。'))
     if kind=='buy failed on chain':
         from features.notifications.chain_failures import buy_slippage
         if buy_slippage(detail.get('chain_details')):

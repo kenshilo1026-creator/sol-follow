@@ -3,7 +3,8 @@ const web3=require('@solana/web3.js');
 const ACTIVE=(1n<<64n)-1n;
 // On-demand HTTP bootstrap, then public websocket updates. No HTTP refresh loop.
 class AccountCache {
-  constructor(connection,{ttlMs=2000,maxAccounts=512,commitment='confirmed'}={}){
+  constructor(connection,{ttlMs=2000,maxAccounts=512,commitment='confirmed',recovery=null}={}){
+    this.recovery=recovery;this.suspended=false;
     this.commitment=commitment;this.rpc=connection;this.ttlMs=ttlMs;this.max=maxAccounts;
     this.rows=new Map();this.misc=new Map();this.subscriptions=new Map();this.watchState=new Map();
     this.settings=new Set();this.lastSettings=new Map();this.settingSlots=new Map();
@@ -12,8 +13,10 @@ class AccountCache {
     this.readStats={demand_batches:0,demand_accounts:0,warm_batches:0,warm_accounts:0,repair_batches:0,repair_accounts:0,
       null_baselines:0,invalidations:0,evictions:0,subscription_gaps:0};this.readWaiters=new Set();this.wsReadWins=0;
     this.generation=0;this.executionGeneration=0;this.lastInvalidation='none';this.hits=0;this.misses=0;this.closed=false;this.head=0;this.pulseAt=null;this.clock=null;
-    connection._rpcWebSocket?.on('close',()=>this.invalidate({reason:'websocket-close'}));
-    connection._rpcWebSocket?.on('error',()=>this.invalidate({subscriptionsLost:false,reason:'websocket-error'}));
+    connection._rpcWebSocket?.on('close',()=>{if(this.suspended||this.closed)return;
+      this.invalidate({reason:'websocket-close'});this.recovery?.failure('websocket-close');});
+    connection._rpcWebSocket?.on('error',()=>{if(this.suspended||this.closed)return;
+      this.invalidate({subscriptionsLost:false,reason:'websocket-error'});this.recovery?.failure('websocket-error');});
     if(connection.onSlotChange){
       this.slotId=connection.onSlotChange(({slot})=>{
         if(this.closed||!Number.isSafeInteger(slot)||slot<this.head)return;
@@ -31,7 +34,7 @@ class AccountCache {
   healthy(){const age=this.pulseAt===null?-1:Date.now()-this.pulseAt;
     return this.rpc._rpcWebSocketConnected===true&&age>=0&&age<=this.ttlMs;}
   watch(k){
-    if(this.closed||this.subscriptions.has(k)||!this.rpc.onAccountChange)return;
+    if(this.closed||this.suspended||this.subscriptions.has(k)||!this.rpc.onAccountChange)return;
     const state={subscribed:false,version:0,dispose:()=>{}};this.watchState.set(k,state);
     const id=this.rpc.onAccountChange(new web3.PublicKey(k),(value,context)=>{
       if(!this.closed&&this.watchState.get(k)===state){
@@ -107,12 +110,13 @@ class AccountCache {
     while(this.losses.size>512)this.losses.delete(this.losses.keys().next().value);
   }
   keepShared(keys,wait=async()=>{},{pin=false}={}){
+    if(this.suspended)return;
     for(const key of keys){const k=key.toBase58();if(pin)this.pinned.add(k);this.sharedWait.set(k,wait);this.watch(k);}
     // Check only for missing post-ACK baselines. Healthy rows never cause HTTP.
     if(!this.repairTimer){this.repairTimer=setInterval(()=>this.recoverShared(),1000);this.repairTimer.unref?.();}
   }
   recoverShared(){
-    if(this.closed||this.repairBusy)return;
+    if(this.closed||this.suspended||this.repairBusy||this.recovery?.paused)return;
     const batch=[];
     for(const [k,wait] of this.sharedWait){
       const state=this.watchState.get(k),previous=this.repairs.get(k);
@@ -151,6 +155,7 @@ class AccountCache {
         if(this.rows.get(k)?.value===null)this.readStats.null_baselines++;
       }
     }catch{
+      this.recovery?.failure('repair-failed');
       for(const entry of batch)if(current(entry)){
         const failures=Math.min(6,(entry.previous?.failures||0)+1);
         this.repairs.set(entry.k,{failures,due:Date.now()+Math.min(30000,1000*2**(failures-1))});
@@ -347,6 +352,18 @@ class AccountCache {
     if(this.clockId!==undefined)Promise.resolve(this.rpc.removeAccountChangeListener(this.clockId)).catch(()=>{});
     if(this.slotId!==undefined)Promise.resolve(this.rpc.removeSlotChangeListener(this.slotId)).catch(()=>{});
     this.subscriptions.clear();this.watchState.clear();
+  }
+  suspend(){
+    // Stop this cache's subscriptions/recovery only. Foreground HTTP exits use
+    // the same connection and must remain available after the breaker opens.
+    this.suspended=true;clearInterval(this.repairTimer);this.repairTimer=null;
+    for(const state of this.watchState.values())state.dispose();
+    for(const id of this.subscriptions.values())Promise.resolve(this.rpc.removeAccountChangeListener(id)).catch(()=>{});
+    if(this.clockId!==undefined)Promise.resolve(this.rpc.removeAccountChangeListener(this.clockId)).catch(()=>{});
+    if(this.slotId!==undefined)Promise.resolve(this.rpc.removeSlotChangeListener(this.slotId)).catch(()=>{});
+    this.clockId=this.slotId=undefined;this.subscriptions.clear();this.watchState.clear();
+    this.rpc.stopCacheSubscriptions?.();
+    this.invalidate({reason:'websocket-close'});
   }
 }
 module.exports={AccountCache};

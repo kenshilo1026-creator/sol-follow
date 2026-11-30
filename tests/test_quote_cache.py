@@ -28,6 +28,25 @@ def manager(config, store):
     return CachedBuilder(config, store, Notices(), SimpleNamespace(active=0))
 
 
+@pytest.mark.asyncio
+async def test_cache_failure_notifications_and_latch_prevent_background_restart(config,store,monkeypatch):
+    from share_common.notify import message
+    builder=manager(config,store)
+    for n in range(1,6):
+        builder.cache_recovery(dict(failures=n,limit=5,paused=n==5,reason='websocket-close'))
+    assert [kw['alert'] for _,kw in builder.notices.items]==[True,False,False,False,True]
+    text=message(*builder.notices.items[-1][0])
+    assert '5/5' in text and '手動重啟' in text
+    builder.cache_recovery(dict(failures=0,limit=5,paused=False,reason='repair-failed'))
+    assert builder.recovery_state['paused'] and len(builder.notices.items)==5
+    async def forbidden():raise AssertionError('must not start a new worker for background recovery')
+    monkeypatch.setattr(builder,'start',forbidden)
+    with pytest.raises(BuildError,match='cache-recovery-paused'):
+        await builder.exchange({'operation':'bootstrap'})
+    with pytest.raises(BuildError,match='buy-cache-miss'):
+        await builder(config,route(),address())
+
+
 def test_every_seen_mint_is_durable_despite_bounded_active_cache(config, store):
     builder = manager(config, store)
     original = route()
@@ -123,6 +142,7 @@ def test_worker_payload_restores_recipe_and_preserves_slot_amount_risk(config, s
         assert payload['minSlot'] == r.trade.slot
         assert payload['amount'] == str(config.buy_amount)
         assert payload['prewarm'] is True
+        assert payload['cacheMaxFailures']==5 and payload['cacheRecoveryState']=={}
         assert payload['risk'] == {'quoteTokenTaxBps': 390, 'tokenTaxBps': 390, 'impactBps': 200}
         assert payload['rpc'] == config.rpc
         assert builder.pending == {}

@@ -11,10 +11,14 @@ const {marketCap,ORACLES}=require('./market-cap.cjs');
 const {withReporter}=require('./public-rpc.cjs');
 const createFast=require('./create-fast.cjs');
 const gate=new BackgroundGate();
-let cache,blocks,rpcUrl,cacheGeneration;
+let cache,blocks,rpcUrl,cacheGeneration,recovery;
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const cacheStats=()=>({hits:cache.hits,misses:cache.misses,accounts:cache.rows.size,wsReadWins:cache.wsReadWins,
-  accountReads:cache.readStats,blockhashHits:blocks.hits,blockhashMisses:blocks.misses});
+  accountReads:cache.readStats,blockhashHits:blocks.hits,blockhashMisses:blocks.misses,
+  recovery:recovery?.snapshot()});
+const recoveryTimer=setInterval(()=>{
+  if(cache&&recovery)recovery.observe(cache.healthy()&&createFast.common.every(k=>cache.rows.get(k.toBase58())?.continuous));
+},1000);recoveryTimer.unref();
 // Telemetry only: no RPC and no need for a build request to observe recovery load.
 const statsTimer=setInterval(()=>{if(cache)send({event:'cache-stats',stats:cacheStats()});},60000);
 statsTimer.unref();
@@ -42,21 +46,27 @@ async function handle(message){
     if(input.operation==='priority'){gate.setTrades(input.active);send({id,result:{priority:input.active}});return;}
     if(!cache){
       rpcUrl=input.rpc;
-      const rpc=connectionFor({...input,minSlot:0});
-      cache=new AccountCache(rpc,{...input.cache,commitment:input.commitment||'confirmed'});
+      recovery=new (require('./cache-recovery.cjs').CacheRecovery)({limit:input.cacheMaxFailures,
+        state:input.cacheRecoveryState,event:send,stop:()=>cache?.suspend()});
+      const rpc=connectionFor({...input,minSlot:0,onSubscriptionFailure:()=>recovery.failure('subscription-failed')});
+      cache=new AccountCache(rpc,{...input.cache,recovery,commitment:input.commitment||'confirmed'});
       blocks=new BlockhashCache(rpc,{...input.blockhashCache,commitment:input.commitment||'confirmed',
-        isBusy:()=>gate.busy,head:()=>cache.head});
+        isBusy:()=>gate.busy||recovery.paused,head:()=>cache.head,onFailure:()=>recovery.failure('blockhash-failed')});
       cache.onInvalidate=event=>blocks.invalidate(event);
+      if(recovery.paused)cache.suspend();
     }
+    if(background)recovery.require();
+    if(input.operation==='build'&&!input.side&&recovery.paused)throw Error('buy-cache-miss');
     if(input.rpc!==rpcUrl)throw Error('sdk-or-rpc-failed');
     if(!Number.isSafeInteger(input.minSlot)||input.minSlot<0)throw Error('invalid-slot');
     if(cacheGeneration!==input.cacheGeneration){cache.invalidate({subscriptionsLost:false});cacheGeneration=input.cacheGeneration;}
     // Register core settings even if blockhash bootstrap fails; ordinary route
     // churn must not evict them. Recovery always yields to active executions.
-    cache.keepShared(createFast.common,()=>gate.wait(),{pin:true});
-    cache.keepSettings(createFast.settings(input),()=>gate.wait());
+    const backgroundWait=async()=>{recovery.require();await gate.wait();recovery.require();};
+    cache.keepShared(createFast.common,backgroundWait,{pin:true});
+    cache.keepSettings(createFast.settings(input),backgroundWait);
     generation=cache.generation;executionGeneration=cache.executionGeneration;
-    const wait=background?()=>gate.wait():async()=>{};
+    const wait=background?backgroundWait:async()=>{};
     const cacheOnly=['quote_limit','quote_minimum'].includes(input.operation);
     const buyCacheOnly=input.operation==='build'&&!input.side&&!background;
     input.buyCacheOnly=buyCacheOnly;
@@ -108,7 +118,12 @@ async function handle(message){
         [key,{count:row.count,ms:Math.round(row.ms*1000)/1000}]))};
     progress('ready');
     send({id,result,stats:cacheStats()});
-  }catch(e){cacheLifecycle();require('./exception-diagnostics.cjs').capture(input,e);send({id,error:REASONS.has(e.message)?e.message:'sdk-or-rpc-failed',
+  }catch(e){
+    // Unsupported quote routes/tax checks are not cache transport outages.
+    if(background&&e.message!=='cache-recovery-paused'&&(input.operation==='bootstrap'||input.operation==='shared_warm'
+      ||e.rpcDetails||/^(execution-|cache-slot-behind|cache-disconnected|blockhash-cache-miss)/.test(e.message)))
+      recovery?.failure('warm-failed');
+    cacheLifecycle();require('./exception-diagnostics.cjs').capture(input,e);send({id,error:REASONS.has(e.message)?e.message:'sdk-or-rpc-failed',
     ...(e.rpcDetails?{rpcDetails:e.rpcDetails}:{}),
     ...(e.simulationDetails?{simulationDetails:e.simulationDetails}:{}),
     buildDiagnostics:require('./build-diagnostics.cjs').snapshot(input),
@@ -123,7 +138,7 @@ lines.on('line',line=>{
     void withReporter(send,()=>require('./catchup-budget.cjs').withCatchupBudget(message.input,()=>handle(message)));
   }catch{process.exitCode=1;lines.close();}
 });
-lines.on('close',()=>{clearInterval(statsTimer);blocks?.close();cache?.close();process.exit();});
+lines.on('close',()=>{clearInterval(statsTimer);clearInterval(recoveryTimer);blocks?.close();cache?.close();process.exit();});
 
 // Emitted only after synchronous SDK imports and the input handler are ready.
 send({worker:'ready',boot_ms:Math.round((performance.now()-bootStarted)*1000)/1000});

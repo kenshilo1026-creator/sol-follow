@@ -27,7 +27,7 @@ const REASONS = new Set(['invalid-buy-compute-units','buy-cache-miss','create-st
   'insufficient-sol-liquidity','partial-swap','rounding-exhausts-slippage','simulation-rejected','native-only','unknown-route',
   'jupiter-rate-limited','jupiter-build-failed','jupiter-route-rejected','stonk-pool-rejected',
   'stonk-curve-rejected','stonk-fill-rejected','invalid-risk-data','pool-fee-limit','total-fee-limit','token-tax-limit','quote-token-tax-limit',
-  'price-impact-limit','cached-route-rejected','cache-slot-behind','cache-disconnected','price-cache-miss','blockhash-cache-miss','invalid-priority','pump-fill-rejected','market-cap-price-unavailable','market-cap-supply-unavailable','market-cap-route-unavailable']);
+  'cache-recovery-paused','price-impact-limit','cached-route-rejected','cache-slot-behind','cache-disconnected','price-cache-miss','blockhash-cache-miss','invalid-priority','pump-fill-rejected','market-cap-price-unavailable','market-cap-supply-unavailable','market-cap-route-unavailable']);
 
 function integer(v) {
   if (!/^[0-9]+$/.test(String(v))) throw Error('invalid-integer');
@@ -118,7 +118,10 @@ function connectionFor(input) {
   });
   const subscriptions=require('./subscription-scheduler.cjs').scheduleSubscriptions(connection,
     {event:publicRpc.executionReporter()});
-  publicRpc.watchWebsocket(connection._rpcWebSocket,(method,transport)=>report(method,transport,managed),subscriptions.failed);
+  publicRpc.watchWebsocket(connection._rpcWebSocket,(method,transport)=>report(method,transport,managed),(method,error)=>{
+    subscriptions.failed(method,error);input.onSubscriptionFailure?.();
+  });
+  connection.stopCacheSubscriptions=()=>{subscriptions.close();connection._rpcWebSocket.close();};
   return connection;
 }
 

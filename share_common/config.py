@@ -178,6 +178,7 @@ class Config:
     max_price_impact_bps: int = 200
     quote_cache_ttl_ms: int = 2000
     quote_cache_accounts: int = 512
+    cache_max_failures: int = 5
     hotlist_commitment: str = 'confirmed'
     ignore_observed_buy: int = 100_000_000
     ignore_observed_buy_usd_micros: int = 10_000_000
@@ -219,11 +220,17 @@ class Config:
 
     @property
     def execution_ws_url(self):
-        return self.execution_ws or self.ws
+        if self.execution_ws:return self.execution_ws
+        if self.alchemy_key and self.ws.rstrip('/') in (
+                'wss://api.mainnet-beta.solana.com','wss://api.mainnet.solana.com'):
+            return 'wss://solana-mainnet.streaming.alchemy.com/v2/'+quote(self.alchemy_key,safe='')
+        return self.ws
 
     @property
     def market_ws_urls(self):
-        return tuple(dict.fromkeys([self.execution_ws_url, self.funding_ws_url]))
+        # Account-cache defaults must not collapse independent exit monitors
+        # onto one provider. An explicit execution WSS still takes precedence.
+        return tuple(dict.fromkeys([self.execution_ws or self.ws, self.funding_ws_url]))
 
     @property
     def funding_ws_url(self):
@@ -398,6 +405,7 @@ def load(root=ROOT, env=None):
         max_price_impact_bps=risk_bps(get('SOL_MAX_PRICE_IMPACT_PERCENT', '2')),
         quote_cache_ttl_ms=integer('SOL_QUOTE_CACHE_TTL_MS', 2000, 100, 5000),
         quote_cache_accounts=integer('SOL_QUOTE_CACHE_ACCOUNTS', 512, 32, 2048),
+        cache_max_failures=integer('SOL_CACHE_MAX_FAILURES', 5, 1, 100),
         hotlist_commitment=hotlist_commitment, max_observed_buy=maximum_buy, min_observed_buy=minimum_buy,
         min_observed_buy_usd_micros=minimum_usd, max_observed_buy_usd_micros=maximum_usd,
         ignore_observed_buy=ignore_buy, ignore_observed_buy_usd_micros=ignore_usd,

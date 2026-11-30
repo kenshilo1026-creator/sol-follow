@@ -32,6 +32,7 @@ class CachedBuilder:
         self.shared_seen = set()
         self.recent = OrderedDict()
         self.stats = {}
+        self.recovery_state = {}
         self.closed = False
 
     def enqueue(self, request, wallet):
@@ -134,6 +135,9 @@ class CachedBuilder:
                     if process is self.process and isinstance(row.get('stats'),dict):
                         self.stats=row['stats']
                     continue
+                if row.get('event')=='cache-recovery':
+                    if process is self.process:self.cache_recovery(row)
+                    continue
                 if sdk_event(row):
                     continue
                 if row.get('recipe'):
@@ -171,6 +175,19 @@ class CachedBuilder:
                 if not future.done():
                     future.set_exception(BuildError('route-builder-stopped'))
 
+    def cache_recovery(self, row):
+        reasons={'websocket-close','websocket-error','subscription-failed','repair-failed','warm-failed','blockhash-failed'}
+        count,limit=row.get('failures'),row.get('limit')
+        if (type(count) is not int or type(limit) is not int or not 0<=count<=100
+                or not 1<=limit<=100 or type(row.get('paused')) is not bool or row.get('reason') not in reasons):return
+        previous=self.recovery_state
+        # A child restart or stale response must never reopen the service latch.
+        if previous.get('paused'):return
+        self.recovery_state={key:row[key] for key in ('failures','limit','paused','reason')}
+        kind='cache recovery paused' if row['paused'] else 'cache recovery restored' if count==0 else 'cache recovery failed'
+        alert=row['paused'] or count==1 or (count==0 and previous.get('failures',0)>0)
+        self.notices.emit(kind,self.recovery_state.copy(),alert=alert,key=kind,interval=0)
+
     async def request(self, request, wallet, warm=False, operation="build", minimum_usd=None, sell_amount=None):
         payload = payload_for(self.config, request, wallet)
         payload.update(prewarm=warm, operation=operation,
@@ -191,6 +208,8 @@ class CachedBuilder:
 
     async def exchange(self, payload):
         background=payload.get("prewarm") or payload.get("operation") in ("warm_limit","bootstrap","shared_warm","quote_warm")
+        if background and self.recovery_state.get('paused'):raise BuildError('cache-recovery-paused')
+        payload.update(cacheMaxFailures=self.config.cache_max_failures,cacheRecoveryState=self.recovery_state.copy())
         expires=payload.get('buySignalExpiresAtMs') if not background else None
         remaining=expires/1000-time.time() if type(expires) in (int,float) else None
         if remaining is not None and remaining<=0:raise BuildError('signal-expired')
@@ -257,7 +276,7 @@ class CachedBuilder:
     async def __call__(self, config, route, wallet):
         # A cold/replaced worker has no usable cache; never await startup for a buy.
         if (self.process is None or self.process.returncode is not None
-                or self.worker_ready is not self.process):
+                or self.worker_ready is not self.process or self.recovery_state.get('paused')):
             raise BuildError('buy-cache-miss')
         return await self.request({**route.request(),**buy_deadline(config,route)}, wallet)
 
@@ -298,6 +317,9 @@ class CachedBuilder:
         # Start/load SDKs before the first qualifying signal.
         await self.start()
         while True:
+            if self.recovery_state.get('paused'):
+                await asyncio.sleep(1)
+                continue
             # Recover even when no non-SOL tokens are queued. Previously the
             # next live buy could be the first request to load a replacement SDK.
             if not self.priority.active and (self.process is None or self.process.returncode is not None

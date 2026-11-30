@@ -58,7 +58,9 @@ def test_alchemy_primary_public_fallback_and_explicit_overrides(tmp_path):
     alchemy='https://solana-mainnet.g.alchemy.com/v2/fixture-key'
     payload=payload_for(cfg,{},'wallet')
     assert payload['rpc']==alchemy and payload['rpcFallback']==public
-    assert cfg.execution_ws_url==cfg.ws
+    assert cfg.execution_ws_url=='wss://solana-mainnet.streaming.alchemy.com/v2/fixture-key'
+    assert replace(cfg,ws='wss://custom.example').execution_ws_url=='wss://custom.example'
+    assert replace(cfg,execution_ws='wss://dedicated.example').execution_ws_url=='wss://dedicated.example'
     assert 'fixture-key' not in repr(cfg)
     custom=replace(cfg,execution_http='https://dedicated.example')
     assert custom.execution_rpc_url=='https://dedicated.example'
@@ -68,6 +70,8 @@ def test_alchemy_primary_public_fallback_and_explicit_overrides(tmp_path):
     assert replace(cfg,execution_fallback_http=alchemy).execution_fallback_url==''
     no_key=replace(cfg,alchemy_key='')
     assert no_key.execution_rpc_url==public and no_key.execution_fallback_url==''
+    assert no_key.execution_ws_url==no_key.ws
+    assert cfg.cache_max_failures==5
 
 
 @pytest.mark.parametrize('name',['SOL_EXECUTION_RPC_HTTP_URL','SOL_EXECUTION_RPC_FALLBACK_HTTP_URL','SOL_EXECUTION_RPC_WS_URL'])
