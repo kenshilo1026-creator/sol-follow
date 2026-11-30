@@ -45,7 +45,9 @@ test('dedicated refresh bypasses other endpoint cooldowns, verifies mainnet, and
     assert.deepEqual(calls.map(c=>c.body.method),['getGenesisHash','getLatestBlockhash']);
     assert.equal(calls[1].body.params[0].minContextSlot,0);
     limited=true;await assert.rejects(cache.refresh());
+    assert.deepEqual(cache.snapshot().last_error,{reason:'execution-rate-limited',http_status:429});
     const count=calls.length;await assert.rejects(cache.refresh());assert.equal(calls.length,count);
+    assert.equal(cache.snapshot().last_error.reason,'execution-endpoint-cooling');
   });
   assert(!JSON.stringify(events).includes('private-key'));
   cache.row.at-=5001;assert.throws(()=>cache.pick(100),/blockhash-cache-miss/);
@@ -60,4 +62,31 @@ test('dedicated provider on a different chain cannot populate hash cache',async 
   t.after(()=>rpc.stopCacheSubscriptions());
   const cache=new BlockhashCache(rpc,{refreshMs:999999});t.after(()=>cache.close());
   await assert.rejects(cache.refresh());assert.equal(cache.row,null);
+  assert.equal(cache.snapshot().successes,0);
+  assert.equal(cache.snapshot().last_error.reason,'execution-wrong-chain');
+});
+
+test('refresh telemetry distinguishes timer success, pause, failed HTTP and discarded fork reply',{timeout:2000},async t=>{
+  let busy=true,resolve,reply;
+  const rpc={getLatestBlockhashAndContext(){return new Promise(done=>{resolve=done;reply?.();});}};
+  const cache=new BlockhashCache(rpc,{refreshMs:20,isBusy:()=>busy});t.after(()=>cache.close());
+  cache.timer.ref();
+  await cache.refresh();assert.equal(cache.snapshot().attempts,0);assert.equal(cache.snapshot().skipped_busy,1);
+  busy=false;
+  await new Promise(done=>{reply=done;}); // interval, without an explicit refresh()
+  const pending=cache.pending;
+  assert.equal(cache.snapshot().attempts,1);assert.equal(cache.snapshot().in_flight,true);
+  resolve({context:{slot:100},value:{blockhash:'hash',lastValidBlockHeight:500}});
+  await pending;await Promise.resolve();clearInterval(cache.timer);
+  assert.equal(cache.snapshot().successes,1);assert.equal(cache.snapshot().cache_slot,100);
+  assert.equal(typeof cache.snapshot().last_success_at_ms,'number');
+  rpc.getLatestBlockhashAndContext=async()=>{throw Object.assign(Error('https://secret/key'),{
+    rpcDetails:{failures:[{reason:'execution-http-unavailable',http_status:404,message:'secret-key'}]}});};
+  await assert.rejects(cache.refresh());
+  assert.deepEqual(cache.snapshot().last_error,{reason:'execution-http-unavailable',http_status:404});
+  assert(!JSON.stringify(cache.snapshot()).includes('secret'));
+  rpc.getLatestBlockhashAndContext=()=>new Promise(done=>{resolve=done;});
+  const stale=cache.refresh();cache.invalidate();resolve({context:{slot:101},value:{blockhash:'hash',lastValidBlockHeight:500}});
+  await stale;assert.equal(cache.snapshot().discarded,1);assert.equal(cache.snapshot().successes,1);
+  assert.equal(cache.snapshot().cache_age_ms,null);
 });

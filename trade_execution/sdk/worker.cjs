@@ -15,7 +15,8 @@ let cache,blocks,rpcUrl,blockhashRpcUrl,cacheGeneration,recovery;
 const send=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const cacheStats=()=>({hits:cache.hits,misses:cache.misses,accounts:cache.rows.size,wsReadWins:cache.wsReadWins,
   accountReads:cache.readStats,blockhashHits:blocks.hits,blockhashMisses:blocks.misses,
-  blockhashRefresh:{dedicated:!!blockhashRpcUrl,host:new URL(blockhashRpcUrl||rpcUrl).hostname},
+  blockhashRefresh:{dedicated:!!blockhashRpcUrl,host:new URL(blockhashRpcUrl||rpcUrl).hostname,
+    ...blocks.snapshot(),paused:!!recovery?.paused,trading_busy:gate.busy},
   recovery:recovery?.snapshot()});
 const recoveryTimer=setInterval(()=>{
   if(cache&&recovery)recovery.observe(cache.healthy()&&createFast.common.every(k=>cache.rows.get(k.toBase58())?.continuous));

@@ -22,8 +22,21 @@ only while it remains valid under those guards. Cache-only buys skip on a miss.
 This separates refresh endpoint cooldowns; it does not eliminate Alchemy 429s
 from history or guarantee that Alchemy transaction submission is available.
 
-Health reports `blockhash_refresh` with `dedicated` and hostname only. Confirm it
-shows the expected hostname after restart. To probe the configured provider
+Health reports `blockhash_refresh` with `dedicated`, hostname, refresh attempts,
+accepted successes, failures, last success timestamp (Unix milliseconds), current
+cache age/slot, safe last error codes and paused/trading-busy flags. Attempts count
+cache refresh calls, not wire requests: verification may add a request and an
+endpoint cooldown may prevent one. `successes` only counts accepted hash replies.
+`skipped_busy` includes trading priority and recovery pause. Counters reset when
+the worker restarts. Configured hostname alone does not prove successful refresh.
+
+HTTP 404 means the configured route did not serve the request; verify the exact
+Solana mainnet URL and API access in the provider dashboard. The documented URL
+template is not proof that a particular account has access. After correcting it,
+run the probe below before restarting the service. A latched cache recovery pause
+requires a service restart; changing the URL alone does not reset it.
+
+To probe the configured provider
 without signing or broadcasting:
 
 ```bash
