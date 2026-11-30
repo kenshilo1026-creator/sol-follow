@@ -20,6 +20,16 @@ def test_config_safety():
     with pytest.raises(ValueError):load(env={'DRY_RUN':'maybe'})
 
 
+def test_blockhash_refresh_three_seconds_and_existing_override(tmp_path):
+    (tmp_path/'cex_addresses.json').write_text('{"exchanges":{}}',encoding='utf-8')
+    default=load(root=tmp_path,env={})
+    assert default.blockhash_refresh_ms==3000
+    assert default.blockhash_cache_ttl_ms==5000
+    assert load(root=tmp_path,env={'SOL_BLOCKHASH_REFRESH_MS':'3000'}).blockhash_refresh_ms==3000
+    assert load(root=tmp_path,env={'SOL_BLOCKHASH_REFRESH_MS':'1000'}).blockhash_refresh_ms==1000
+    with pytest.raises(ValueError):load(root=tmp_path,env={'SOL_BLOCKHASH_REFRESH_MS':'3001'})
+
+
 @pytest.mark.parametrize('parameter,attribute,field',[
     ('SOL_MAX_QUOTE_TOKEN_TAX_PERCENT','max_quote_token_tax_bps','quoteTokenTaxBps'),
     ('SOL_MAX_TOKEN_TAX_PERCENT','max_token_tax_bps','tokenTaxBps')])

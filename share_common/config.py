@@ -187,7 +187,7 @@ class Config:
     max_observed_buy: int = 5_000_000_000
     max_observed_buy_usd_micros: int = 500_000_000
     blockhash_cache_ttl_ms: int = 5000
-    blockhash_refresh_ms: int = 1000
+    blockhash_refresh_ms: int = 3000
     max_market_cap_usd_micros: int = 0
     max_dev_holding_tokens: Decimal | None = Decimal('60000000')
     min_funding_usdc: int = 50_000_000
@@ -412,5 +412,5 @@ def load(root=ROOT, env=None):
         max_market_cap_usd_micros=market_cap_micros(get('SOL_FOLLOW_MAX_MARKET_CAP_USD_K','0')),
         max_dev_holding_tokens=optional_dev_limit(get('SOL_DEV_MAX_HOLDING_TOKENS','60000000')),
         blockhash_cache_ttl_ms=integer('SOL_BLOCKHASH_CACHE_TTL_MS',5000,1000,10000),
-        blockhash_refresh_ms=integer('SOL_BLOCKHASH_REFRESH_MS',1000,250,1000),
+        blockhash_refresh_ms=integer('SOL_BLOCKHASH_REFRESH_MS',3000,250,3000),
     )

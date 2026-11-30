@@ -1,7 +1,7 @@
 'use strict';
 // One public background read shared by all builds. No cache-miss HTTP in pick().
 class BlockhashCache {
-  constructor(rpc,{commitment='confirmed',ttlMs=5000,refreshMs=1000,isBusy=()=>false,head=()=>0,onFailure=()=>{}}={}){
+  constructor(rpc,{commitment='confirmed',ttlMs=5000,refreshMs=3000,isBusy=()=>false,head=()=>0,onFailure=()=>{}}={}){
     this.rpc=rpc;this.commitment=commitment;this.ttlMs=ttlMs;this.isBusy=isBusy;this.head=head;
     this.row=null;this.pending=null;this.generation=0;this.closed=false;this.hits=0;this.misses=0;
     this.timer=setInterval(()=>{void this.refresh().catch(()=>onFailure());},refreshMs);this.timer.unref();

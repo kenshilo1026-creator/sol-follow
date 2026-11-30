@@ -59,3 +59,39 @@ cd ~/sol-follow
 create 的訂單、來源、路由、dev watch 與 marker 合併到一次 FULL transaction。Executor 發現完整預約後跳過重複初始化；舊訂單及其他入口仍保留初始化路徑。這將上述預約／初始化的三次 commit 減為一次。
 
 已簽名交易仍以 FULL durability 落盤後才送出，保留未知送單結果的恢復能力。新增 `initialize_ms`、`signature_ready_ms`、`signed_journal_ms` 分開量測初始化、簽名完成與持久化；既有 cumulative timing 不改起點。本地測試只能證明寫入減少及恢復語意，實際 73 ms 降多少需要部署後多筆 VPS audit。
+
+## Blockhash 刷新間隔的唯讀測量
+
+```bash
+.venv/bin/python -B -m features.audit.blockhash_probe
+```
+
+對設定中的不同送單端點各取一次 confirmed blockhash，再在 1、3、5、10、20、30、45、60、90、120 秒檢查 isBlockhashValid 與剩餘 block height。失效或端點錯誤後停止該端點；遇既有冷卻或 HTTP/RPC 錯誤不重試。不簽名、不送單、不改服務快取或冷卻檔案，只輸出 hostname 和安全錯誤欄位。`--max-age 45` 可縮短觀測。最多每端點 23 個 RPC，並非持續監控。
+
+2026-11-30 本機僅配置公開主網端點的單次樣本：
+
+| 快取年齡（秒） | context slot 差 | 剩餘 blocks | 鏈上有效 |
+|---|---:|---:|---|
+| 1.140 | 5 | 144 | 是 |
+| 3.140 | 15 | 135 | 是 |
+| 5.140 | 25 | 125 | 是 |
+| 10.125 | 49 | 101 | 是 |
+| 20.125 | 98 | 51 | 是 |
+| 30.125 | 147 | 3 | 是 |
+| 45.250 | 217 | -67 | 否 |
+
+這只能把該樣本失效時間定位在 30.125–45.250 秒之間，不能當成安全刷新間隔或 Alchemy/VPS 測量。服務現有預設 TTL 5 秒、最大 slot 差 32；用真實 BlockhashCache.pick 重播前四筆年齡與 slot 差，結果為允許、允許、拒絕、拒絕。Probe 的政策估計用 confirmed context；實際 processed head 可能更前，因而更早拒絕。
+
+依使用者後續要求，Python 設定及 Node 預設刷新已改為 3000 ms，設定範圍為 250–3000 ms；TTL 5000 ms、32 slots 上限、交易期間暫停與原有冷卻保護不變。每小時正常定時刷新由 3600 降至約 1200 次，減少約 67%。既有 `.env` 或服務環境的 `SOL_BLOCKHASH_REFRESH_MS=1000` 會覆蓋新預設，部署時需改為 3000。這不調慢入金歷史查詢。
+
+57 個設定及 SDK 快取測試通過；包含 3 秒刷新失敗仍可用未過期快取、超過 5 秒拒絕使用。這不是 Alchemy 限流壓測：本機沒有配置 Alchemy；實際 429 必須在 VPS 正常負載下觀測。長時間冷卻仍可能超過 TTL，延長刷新不能保證消除 429。
+
+同步程式、更新環境設定並重啟後，先核對設定，再在正常入金負載下觀察至少 10 分鐘（不另加 RPC 壓測）：
+
+```bash
+cd ~/sol-follow
+.venv/bin/python -B -c "from share_common.config import load; c=load(); print({'refresh_ms':c.blockhash_refresh_ms,'ttl_ms':c.blockhash_cache_ttl_ms})"
+journalctl -u sol-follow.service --since '10 minutes ago' --no-pager | grep -Ei 'RPC 429|endpoint-cooling|blockhash-cache-miss|\[SOL\] health'
+```
+
+CLI 的設定不保證與 systemd 的環境相同，服務環境若有 override 也要更新。檢查 Alchemy 429／冷卻次數及 blockhash miss；同時保留 public 的紀錄，避免把它誤算成 Alchemy。沒有 429 只證明該觀測窗口，不能代表尖峰不會再觸發限流。

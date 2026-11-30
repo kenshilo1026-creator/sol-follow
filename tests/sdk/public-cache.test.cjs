@@ -106,6 +106,21 @@ test('background blockhash response from a disconnected generation is discarded'
   assert.throws(()=>cache.pick(),/blockhash-cache-miss/);
 });
 
+test('three-second default refresh retains five-second expiry after a failed refresh',async t=>{
+  let now=10000,interval,fail=false; t.mock.method(Date,'now',()=>now);
+  const realInterval=global.setInterval;
+  t.mock.method(global,'setInterval',(fn,ms)=>{interval=ms;return realInterval(fn,ms);});
+  const cache=new BlockhashCache({async getLatestBlockhashAndContext(){
+    if(fail)throw Error('HTTP-429');
+    return {context:{slot:100},value:{blockhash:'hash',lastValidBlockHeight:250}};
+  }});t.after(()=>cache.close());
+  assert.equal(interval,3000);
+  await cache.refresh();now+=3000;fail=true;
+  await assert.rejects(cache.refresh(),/HTTP-429/);
+  assert.equal(cache.pick(115).blockhash,'hash');
+  now+=2001;assert.throws(()=>cache.pick(125),/blockhash-cache-miss/);
+});
+
 
 test('only explicitly shared settings reuse older continuously covered snapshots',async t=>{
   let now=10000;t.mock.method(Date,'now',()=>now);
