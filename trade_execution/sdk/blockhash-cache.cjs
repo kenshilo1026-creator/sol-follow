@@ -1,5 +1,13 @@
 'use strict';
-// One public background read shared by all builds. No cache-miss HTTP in pick().
+// One background read shared by all builds. No cache-miss HTTP in pick().
+function refreshConnection(input,shared,connect){
+  if(!input.blockhashRpc)return shared;
+  // Use a separate verified HTTP transport. Never inherit execution fallback,
+  // account websocket or the signal's minContextSlot for this background hash.
+  return connect({...input,rpc:input.blockhashRpc,rpcFallback:'',ws:undefined,
+    rpcTimeoutMs:input.rpcTimeoutMs||4000,rpcHedgeMs:0,minSlot:0,
+    onSubscriptionFailure:undefined});
+}
 class BlockhashCache {
   constructor(rpc,{commitment='confirmed',ttlMs=5000,refreshMs=3000,isBusy=()=>false,head=()=>0,onFailure=()=>{}}={}){
     this.rpc=rpc;this.commitment=commitment;this.ttlMs=ttlMs;this.isBusy=isBusy;this.head=head;
@@ -37,4 +45,4 @@ class BlockhashCache {
   }
   close(){this.closed=true;clearInterval(this.timer);this.invalidate();}
 }
-module.exports={BlockhashCache};
+module.exports={BlockhashCache,refreshConnection};

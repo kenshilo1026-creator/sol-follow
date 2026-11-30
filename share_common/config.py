@@ -188,6 +188,7 @@ class Config:
     max_observed_buy_usd_micros: int = 500_000_000
     blockhash_cache_ttl_ms: int = 5000
     blockhash_refresh_ms: int = 3000
+    blockhash_rpc_http: str = field(default='', repr=False)
     max_market_cap_usd_micros: int = 0
     max_dev_holding_tokens: Decimal | None = Decimal('60000000')
     min_funding_usdc: int = 50_000_000
@@ -321,7 +322,8 @@ def load(root=ROOT, env=None):
     for url, schemes in ((rpc, {'https', 'http'}), (ws, {'wss', 'ws'})):
         if urlparse(url).scheme not in schemes or not urlparse(url).hostname:
             raise ValueError('invalid-rpc-url')
-    for name, schemes in (('SOL_EXECUTION_RPC_HTTP_URL', {'https','http'}),
+    for name, schemes in (('SOL_BLOCKHASH_RPC_HTTP_URL', {'https','http'}),
+                          ('SOL_EXECUTION_RPC_HTTP_URL', {'https','http'}),
                           ('SOL_EXECUTION_RPC_FALLBACK_HTTP_URL', {'https','http'}),
                           ('SOL_EXECUTION_RPC_WS_URL', {'wss','ws'})):
         value = get(name, '') or ''
@@ -357,6 +359,7 @@ def load(root=ROOT, env=None):
         root=root, data=root/'data', dry_run=dry, rpc=rpc, ws=ws,
         funding_ws=get('SOL_FUNDING_WS_URL','') or '',
         execution_http=get('SOL_EXECUTION_RPC_HTTP_URL','') or '',
+        blockhash_rpc_http=get('SOL_BLOCKHASH_RPC_HTTP_URL','') or '',
         execution_fallback_http=get('SOL_EXECUTION_RPC_FALLBACK_HTTP_URL','') or '',
         execution_ws=get('SOL_EXECUTION_RPC_WS_URL','') or '',
         execution_timeout=integer('SOL_EXECUTION_RPC_TIMEOUT_MS',4000,100,8000)/1000,

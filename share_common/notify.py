@@ -38,9 +38,14 @@ def health_log(detail):
             for row in detail.get(lane, {}).get('method_counts', [])
         ]
     result['funding_receipt_reuse'] = detail.get('funding_receipt_reuse', {})
+    result['funding_read_reuse'] = {lane:detail[lane]['read_reuse']
+        for lane in ('funding_check_rpc','source_history_rpc')
+        if isinstance(detail.get(lane,{}).get('read_reuse'),dict)}
     result['send_health'] = detail.get('execution_rpc', {}).get('send_health', {})
     reads=detail.get('quote_cache',{}).get('accountReads')
     if isinstance(reads,dict) and reads:result['cache_reads']=reads
+    blockhash=detail.get('quote_cache',{}).get('blockhashRefresh')
+    if isinstance(blockhash,dict):result['blockhash_refresh']=blockhash
     recovery=detail.get('quote_cache',{}).get('recovery')
     if isinstance(recovery,dict) and recovery.get('failures'):result['cache_recovery']=recovery
     market = detail.get('market_feed', {})

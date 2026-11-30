@@ -197,6 +197,7 @@ class CachedBuilder:
                        marketCapEnabled=operation in ('market_cap','quote_minimum','quote_limit','warm_limit'),
                        cacheGeneration=self.seen.store.stream_state("processed_cache_generation",0),cache={'ttlMs': self.config.quote_cache_ttl_ms,
                                          'maxAccounts': self.config.quote_cache_accounts,'commitment':self.config.hotlist_commitment},
+                       blockhashRpc=self.config.blockhash_rpc_http,
                        blockhashCache={'ttlMs':self.config.blockhash_cache_ttl_ms,'refreshMs':self.config.blockhash_refresh_ms})
         if sell_amount is not None:payload.update(side='sell',amount=str(sell_amount))
         if request['route'] in ('sol_to_stonk_curve','sol_to_pump_curve'):

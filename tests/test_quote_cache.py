@@ -29,6 +29,25 @@ def manager(config, store):
 
 
 @pytest.mark.asyncio
+async def test_blockhash_endpoint_reaches_worker_without_changing_execution(config,store,monkeypatch):
+    from share_common.notify import health_log
+    endpoint='https://node.example/private-key'
+    cfg=replace(config,blockhash_rpc_http=endpoint)
+    builder=manager(cfg,store)
+    captured=[]
+    async def exchange(payload):captured.append(payload);return {'warmed':True}
+    monkeypatch.setattr(builder,'exchange',exchange)
+    await builder.request(route().request(),address(),warm=True,operation='bootstrap')
+    payload=captured[0]
+    assert payload['blockhashRpc']==endpoint
+    assert payload['rpc']==config.execution_rpc_url
+    assert payload['rpcFallback']==config.execution_fallback_url
+    assert payload['blockhashCache']=={'ttlMs':5000,'refreshMs':3000}
+    stats={'dedicated':True,'host':'node.example'}
+    assert health_log({'quote_cache':{'blockhashRefresh':stats}})['blockhash_refresh']==stats
+
+
+@pytest.mark.asyncio
 async def test_cache_failure_notifications_and_latch_prevent_background_restart(config,store,monkeypatch):
     from share_common.notify import message
     builder=manager(config,store)

@@ -11,7 +11,8 @@ class AccountCache {
     this.sharedWait=new Map();this.pinned=new Set();this.repairs=new Map();this.repairActive=new Set();
     this.losses=new Map();this.repairTimer=null;this.repairScheduled=false;this.repairBusy=false;
     this.readStats={demand_batches:0,demand_accounts:0,warm_batches:0,warm_accounts:0,repair_batches:0,repair_accounts:0,
-      null_baselines:0,invalidations:0,evictions:0,subscription_gaps:0};this.readWaiters=new Set();this.wsReadWins=0;
+      null_baselines:0,invalidations:0,evictions:0,subscription_gaps:0,warm_joined:0,post_wait_hits:0};
+    this.warmFlights=new Map();this.readWaiters=new Set();this.wsReadWins=0;
     this.generation=0;this.executionGeneration=0;this.lastInvalidation='none';this.hits=0;this.misses=0;this.closed=false;this.head=0;this.pulseAt=null;this.clock=null;
     connection._rpcWebSocket?.on('close',()=>{if(this.suspended||this.closed)return;
       this.invalidate({reason:'websocket-close'});this.recovery?.failure('websocket-close');});
@@ -122,7 +123,8 @@ class AccountCache {
       const state=this.watchState.get(k),previous=this.repairs.get(k);
       // null is a valid snapshot of an absent account. Its subscription will
       // report creation; it is not a transport failure to poll forever.
-      if((state?.subscribed||this.settings.has(k))&&!this.rows.get(k)?.continuous&&Date.now()>=(previous?.due||0))
+      const covered=[...this.warmFlights.values()].some(f=>f.gen===this.generation&&f.coverage.get(k)===state?.version&&state?.subscribed);
+      if(!covered&&(state?.subscribed||this.settings.has(k))&&!this.rows.get(k)?.continuous&&Date.now()>=(previous?.due||0))
         batch.push({k,state,version:state?.version,wait,previous});
       if(batch.length===64)break;
     }
@@ -218,11 +220,29 @@ class AccountCache {
     finally{settled=true;this.readWaiters.delete(changed);controller.abort();}
   }
   async get(keys,config={},cacheOnly=false,wait=async()=>{},shared=new Set(),force=false,trace=null,category='demand'){
+    // Only background warmups share work. Foreground deadlines and cache-only
+    // buys must never wait for another job or acquire an HTTP fallback.
+    if(category!=='warm'||cacheOnly||force||!keys.length)
+      return this.getUnshared(keys,config,cacheOnly,wait,shared,force,trace,category);
+    const names=keys.map(k=>k.toBase58());names.forEach(k=>this.watch(k));
+    const versions=names.map(k=>this.watchState.get(k)?.version);
+    const identity=JSON.stringify([names,config,[...shared].sort(),this.generation,versions]);
+    const existing=this.warmFlights.get(identity);
+    if(existing){this.readStats.warm_joined++;return existing.promise;}
+    if(this.warmFlights.size>=64)return this.getUnshared(keys,config,cacheOnly,wait,shared,force,trace,category);
+    const flight={gen:this.generation,coverage:new Map(names.filter(k=>this.watchState.get(k)?.subscribed)
+      .map(k=>[k,this.watchState.get(k).version]))};
+    flight.promise=this.getUnshared(keys,config,cacheOnly,wait,shared,force,trace,category);
+    this.warmFlights.set(identity,flight);
+    try{return await flight.promise;}
+    finally{if(this.warmFlights.get(identity)===flight)this.warmFlights.delete(identity);}
+  }
+  async getUnshared(keys,config={},cacheOnly=false,wait=async()=>{},shared=new Set(),force=false,trace=null,category='demand'){
     const minSlot=config.minContextSlot||0;
     if(!keys.length)return {context:{slot:minSlot},value:[]};
     const names=keys.map(k=>k.toBase58());
     let rows=names.map(k=>this.rows.get(k));
-    const missing=names.map((k,i)=>!force&&this.validShared(rows[i],minSlot,k,shared)?-1:i).filter(i=>i>=0);
+    let missing=names.map((k,i)=>!force&&this.validShared(rows[i],minSlot,k,shared)?-1:i).filter(i=>i>=0);
     const evidence=trace?{phase:'cache',accounts:names.map(k=>this.evidence(k,minSlot,shared,force)),outcome:'cache-hit',ms:0}:null;
     if(evidence)trace(evidence);
     if(!missing.length){this.hits+=keys.length;return {context:{slot:Math.min(...rows.map(r=>r.slot))},value:rows.map(r=>r.value)};}
@@ -231,6 +251,18 @@ class AccountCache {
     await wait();const gen=this.generation,executionGeneration=this.executionGeneration;
     // A partial cached batch must not reuse pre-wait rows across invalidation.
     if(beforeWait!==gen&&missing.length!==keys.length)throw Error('cache-disconnected');
+    // Trading priority can hold warmups while another read or WS update fills
+    // their misses. Recheck after yielding instead of issuing duplicate HTTP.
+    if(!force){
+      rows=names.map(k=>this.rows.get(k));
+      const previous=missing.length;
+      missing=names.map((k,i)=>this.validShared(rows[i],minSlot,k,shared)?-1:i).filter(i=>i>=0);
+      this.readStats.post_wait_hits+=Math.max(0,previous-missing.length);
+      if(!missing.length){
+        this.hits+=keys.length;if(evidence)evidence.outcome='post-wait-cache-hit';
+        return {context:{slot:Math.min(...rows.map(r=>r.slot))},value:rows.map(r=>r.value)};
+      }
+    }
     this.misses+=missing.length;
     missing.forEach(i=>this.watch(names[i]));
     const versions=missing.map(i=>this.watchState.get(names[i])?.version);
