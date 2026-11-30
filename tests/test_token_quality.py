@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 from solders.keypair import Keypair
-from features.strategy.token_quality import TokenQuality, social_links, public_url, fetch_metadata, PublicResolver
+from features.strategy.token_quality import TokenQuality, social_links, public_url, fetch_metadata, PublicResolver, image_present
 from trade_execution.executor import Executor
 from chain_common.rpc import Priority
 from tests.helpers import Notices
@@ -191,10 +191,117 @@ async def test_http_metadata_is_bounded_and_redirects_cannot_reach_private_netwo
     class Session:
         async def __aenter__(self):return self
         async def __aexit__(self,*args):pass
+        async def close(self):pass
         def get(self,url,**kwargs):
             seen.append(url);assert kwargs=={'allow_redirects':False};return Response()
     monkeypatch.setattr(module.aiohttp,'TCPConnector',lambda **kwargs:None)
     monkeypatch.setattr(module.aiohttp,'ClientSession',lambda **kwargs:Session())
-    result=await TokenQuality().check('https://metadata.example/file',time.time()+1)
+    checker=TokenQuality()
+    try:result=await checker.check('https://metadata.example/file',time.time()+1)
+    finally:await checker.close()
     assert result['allowed']==(kind=='valid')
     assert seen==['https://metadata.example/file']
+
+
+@pytest.mark.parametrize('meta,expected',[
+    ({'image':'https://cdn.example/logo.png'},True),
+    ({'image':'ipfs://cid/logo'},True),({'image_url':'ar://transaction'},True),
+    ({'properties':{'files':[{'type':'image/png','uri':'https://cdn.example/logo'}]}},True),
+    ({'image':''},False),({'image':'http://127.0.0.1/a'},False),
+    ({'image':'javascript:alert(1)'},False),({'image':[]},False),
+    ({'image':'ipfs://'},False),({'properties':{'files':[None,{},'bad']}},False),
+])
+def test_declared_image_fields(meta,expected):assert image_present(meta) is expected
+
+
+@pytest.mark.asyncio
+async def test_social_and_image_share_one_fetch_and_cache_but_keep_existing_admission():
+    calls=[]
+    async def fetch(uri):calls.append(uri);return {'image':'https://cdn.example/logo.png'}
+    checker=TokenQuality(fetch=fetch)
+    for _ in range(2):
+        result=await checker.check('https://meta.example/token',time.time()+1)
+        assert result['image_present'] is True and result['social_present'] is False
+        assert result['reason']=='token-social-link-missing' and not result['allowed']
+    assert len(calls)==1
+    async def unavailable(uri):raise OSError('not found')
+    result=await TokenQuality(fetch=unavailable).check('https://meta.example/token',time.time()+1)
+    assert result['image_present'] is None and result['social_present'] is None
+
+
+@pytest.mark.asyncio
+async def test_metadata_client_reuses_session_and_closes_without_fetching_images(monkeypatch):
+    import features.strategy.token_quality as module
+    sessions=[];connectors=[];requested=[]
+    class Content:
+        async def iter_chunked(self,size):
+            yield b'{"twitter":"https://x.com/project","image":"https://cdn.example/logo.png"}'
+    class Response:
+        status=200;content=Content()
+        async def __aenter__(self):return self
+        async def __aexit__(self,*args):pass
+    class Session:
+        closed=False
+        def __init__(self,**options):
+            assert isinstance(options['cookie_jar'],aiohttp.DummyCookieJar)
+            assert options['trust_env'] is False
+            sessions.append(self)
+        def get(self,url,**kwargs):requested.append(url);return Response()
+        async def close(self):self.closed=True
+    import aiohttp
+    monkeypatch.setattr(module.aiohttp,'ClientSession',Session)
+    monkeypatch.setattr(module.aiohttp,'TCPConnector',lambda **kw:connectors.append(kw))
+    checker=TokenQuality()
+    try:
+        for uri in ('https://meta.example/a','https://meta.example/b'):
+            result=await checker.check(uri,time.time()+1)
+            assert result['social_present'] is True and result['image_present'] is True
+        assert len(sessions)==len(connectors)==1
+        assert connectors[0]['ttl_dns_cache']==60 and connectors[0]['limit_per_host']==4
+        assert requested==['https://meta.example/a','https://meta.example/b']
+    finally:await checker.close()
+    assert sessions[0].closed
+
+
+@pytest.mark.asyncio
+async def test_create_prefetch_runs_before_qualification_and_is_reused_without_wait(config,store,monkeypatch):
+    from tests.create_snipe_helpers import setup_create
+    case=setup_create(replace(config,require_social_link=True),store)
+    calls=[];stopped=asyncio.Event()
+    async def fetch(uri):
+        calls.append(uri)
+        try:await asyncio.Future()
+        finally:stopped.set()
+    checker=TokenQuality(fetch=fetch)
+    case.service.executor.token_quality=checker
+    prepare=case.service.signals.prepare
+    def checked_prepare(*args):
+        assert calls==[case.item.uri]  # HTTP began before synchronous entry preparation.
+        return prepare(*args)
+    monkeypatch.setattr(case.service.signals,'prepare',checked_prepare)
+    async def buy(oid,route):
+        first=checker.prefetched[route.trade.event][1]
+        assert checker.take(route.trade.event,route.metadata_uri,time.time()+1) is first
+        assert not first.done() and len(calls)==1
+        case.calls.append(oid)  # No await of the metadata response.
+    case.service.executor.buy=buy
+    try:
+        await asyncio.wait_for(case.service.process(case.row,case.rpc),1)
+        assert case.calls and not stopped.is_set()
+    finally:await checker.close()
+    assert stopped.is_set() and not checker.tasks
+
+
+@pytest.mark.asyncio
+async def test_prefetch_queue_bounded_and_completed_result_reused():
+    calls=[]
+    async def fetch(uri):calls.append(uri);return {'twitter':'https://x.com/project','image':'https://cdn.example/a'}
+    checker=TokenQuality(fetch=fetch)
+    try:
+        first=checker.prefetch('create','https://meta.example/a',time.time()+1)
+        await first
+        assert checker.take('create','https://meta.example/a',time.time()+1) is first
+        assert first.result()['image_present'] and len(calls)==1
+        for i in range(40):checker.prefetch(str(i),'https://meta.example/'+str(i),time.time()+1)
+        assert len(checker.prefetched)==32
+    finally:await checker.close()

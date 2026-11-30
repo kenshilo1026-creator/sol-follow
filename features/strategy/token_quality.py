@@ -68,7 +68,7 @@ class PublicResolver(aiohttp.abc.AbstractResolver):
     async def close(self):await self.delegate.close()
 
 
-async def fetch_metadata(uri):
+def inline_metadata(uri):
     if uri.startswith('data:application/json'):
         header,body=uri.split(',',1)
         if header not in ('data:application/json','data:application/json;base64'):
@@ -76,51 +76,125 @@ async def fetch_metadata(uri):
         raw=base64.b64decode(body,validate=True) if header.endswith(';base64') else unquote_to_bytes(body)
         if len(raw)>MAX_BYTES:raise ValueError('metadata-too-large')
         return json.loads(raw)
-    url=public_url(uri)
-    resolver=PublicResolver()
-    try:
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=resolver),
-                trust_env=False,headers={'Accept':'application/json'}) as session:
-            for _ in range(3):
-                async with session.get(url,allow_redirects=False) as response:
-                    if response.status in (301,302,303,307,308):
-                        url=public_url(urljoin(url,response.headers.get('Location','')))
-                        continue
-                    if response.status!=200:raise ValueError('metadata-http-failed')
-                    body=bytearray()
-                    async for chunk in response.content.iter_chunked(16384):
-                        body.extend(chunk)
-                        if len(body)>MAX_BYTES:raise ValueError('metadata-too-large')
-                    return json.loads(body)
-            raise ValueError('metadata-redirect-limit')
-    finally:await resolver.close()
+
+
+class MetadataClient:
+    """One bounded, cookie-free pool per service; no image/social HTTP requests."""
+    def __init__(self):self.session=self.resolver=None
+
+    async def fetch(self,uri):
+        if uri.startswith('data:application/json'):return inline_metadata(uri)
+        url=public_url(uri)
+        if self.session is None:
+            self.resolver=PublicResolver()
+            self.session=aiohttp.ClientSession(connector=aiohttp.TCPConnector(
+                resolver=self.resolver,limit=16,limit_per_host=4,ttl_dns_cache=60,keepalive_timeout=60),
+                cookie_jar=aiohttp.DummyCookieJar(),trust_env=False,headers={'Accept':'application/json'})
+        for _ in range(3):
+            async with self.session.get(url,allow_redirects=False) as response:
+                if response.status in (301,302,303,307,308):
+                    url=public_url(urljoin(url,response.headers.get('Location','')))
+                    continue
+                if response.status!=200:raise ValueError('metadata-http-failed')
+                body=bytearray()
+                async for chunk in response.content.iter_chunked(16384):
+                    body.extend(chunk)
+                    if len(body)>MAX_BYTES:raise ValueError('metadata-too-large')
+                return json.loads(body)
+        raise ValueError('metadata-redirect-limit')
+
+    async def close(self):
+        if self.session is not None:await self.session.close()
+        if self.resolver is not None:await self.resolver.close()
+        self.session=self.resolver=None
+
+
+async def fetch_metadata(uri):
+    client=MetadataClient()
+    try:return await client.fetch(uri)
+    finally:await client.close()
+
+
+def image_present(meta):
+    """Recognize declared image URLs only; never assert remote availability."""
+    values=[meta.get('image'),meta.get('image_url')]
+    props=meta.get('properties')
+    files=props.get('files') if isinstance(props,dict) else None
+    if isinstance(files,list):
+        values.extend(f.get('uri') for f in files[:32] if isinstance(f,dict)
+                      and isinstance(f.get('type'),str) and f['type'].startswith('image/'))
+    for value in values:
+        if not isinstance(value,str):continue
+        try:
+            public_url(value)
+            if value.startswith('ipfs://') and not value[7:].removeprefix('ipfs/'):continue
+            if value.startswith('ar://') and not value[5:]:continue
+            return True
+        except ValueError:continue
+    return False
 
 
 class TokenQuality:
-    def __init__(self,timeout_ms=400,fetch=fetch_metadata):
-        self.timeout_ms,self.fetch=timeout_ms,fetch
+    def __init__(self,timeout_ms=400,fetch=None):
+        self.client=MetadataClient() if fetch is None else None
+        self.timeout_ms,self.fetch=timeout_ms,fetch or self.client.fetch
         self.cache=OrderedDict()
+        self.prefetched=OrderedDict()
+        self.tasks=set()
+
+    def prefetch(self,key,uri,deadline):
+        existing=self.prefetched.get(key)
+        if existing and existing[0]==uri:return existing[1]
+        if existing:existing[1].cancel()
+        task=asyncio.create_task(self.check(uri,deadline))
+        self.tasks.add(task)
+        def finished(done):
+            self.tasks.discard(done)
+            if not done.cancelled():done.exception()
+        task.add_done_callback(finished)
+        self.prefetched[key]=(uri,task)
+        while len(self.prefetched)>32:
+            _,(_,old)=self.prefetched.popitem(last=False)
+            if not old.done():old.cancel()
+        return task
+
+    def take(self,key,uri,deadline):
+        existing=self.prefetched.pop(key,None)
+        if existing and existing[0]==uri and not existing[1].cancelled():return existing[1]
+        if existing:existing[1].cancel()
+        task=self.prefetch(key,uri,deadline)
+        self.prefetched.pop(key,None)
+        return task
+
+    async def close(self):
+        tasks=list(self.tasks)
+        for task in tasks:task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        self.prefetched.clear()
+        if self.client is not None:await self.client.close()
 
     async def check(self,uri,deadline):
         began=time.monotonic()
-        def result(allowed,reason,links=(),cached=False):
+        def result(allowed,reason,links=(),cached=False,image=None):
             return dict(allowed=allowed,reason=reason,social_hosts=list(links),cache_hit=cached,
+                        social_present=bool(links) if image is not None else None,image_present=image,
                         elapsed_ms=round((time.monotonic()-began)*1000,3))
         if not isinstance(uri,str) or not uri or len(uri)>4096:
             return result(False,'token-metadata-unavailable')
         cached=self.cache.get(uri)
         if cached and time.monotonic()-cached[0]<60:
             self.cache.move_to_end(uri)
-            return result(bool(cached[1]),'token-social-link-found' if cached[1] else 'token-social-link-missing',cached[1],True)
+            return result(bool(cached[1]),'token-social-link-found' if cached[1] else 'token-social-link-missing',cached[1],True,cached[2])
         budget=min(self.timeout_ms/1000,deadline-time.time())
         if budget<=0:return result(False,'token-metadata-timeout')
         try:
             async with asyncio.timeout(budget):meta=await self.fetch(uri)
             if not isinstance(meta,dict):return result(False,'token-metadata-unavailable')
             links=social_links(meta)
+            image=image_present(meta)
         except TimeoutError:return result(False,'token-metadata-timeout')
         except (ValueError,OSError,aiohttp.ClientError,RecursionError):
             return result(False,'token-metadata-unavailable')
-        self.cache[uri]=(time.monotonic(),links);self.cache.move_to_end(uri)
+        self.cache[uri]=(time.monotonic(),links,image);self.cache.move_to_end(uri)
         while len(self.cache)>256:self.cache.popitem(last=False)
-        return result(bool(links),'token-social-link-found' if links else 'token-social-link-missing',links)
+        return result(bool(links),'token-social-link-found' if links else 'token-social-link-missing',links,image=image)

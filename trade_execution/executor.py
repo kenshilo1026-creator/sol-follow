@@ -94,7 +94,7 @@ class Executor:
                 await self.builder.set_priority(self.priority.active)
             if self.config.require_social_link:
                 uri=getattr(route,'metadata_uri','')
-                quality_task=asyncio.create_task(self.token_quality.check(uri,route.trade.time+self.config.signal_age-.15))
+                quality_task=self.token_quality.take(route.trade.event,uri,route.trade.time+self.config.signal_age-.15)
             stage='build'
             result=await self.builder(self.config,route,wallet)
             builder_timing=result.get('buildTiming')
@@ -106,10 +106,10 @@ class Executor:
                 # Snapshot at build completion: metadata never delays signing.
                 if quality_task.done() and not quality_task.cancelled():
                     try:quality=quality_task.result()
-                    except Exception:quality={'reason':'token-metadata-unavailable'}
+                    except Exception:quality={'reason':'token-metadata-unavailable','social_present':None,'image_present':None}
                 else:
                     quality_task.cancel()
-                    quality={'reason':'token-metadata-not-ready'}
+                    quality={'reason':'token-metadata-not-ready','social_present':None,'image_present':None}
                 blocked=quality['reason']=='token-social-link-missing'
                 outcome='blocked' if blocked else ('allowed' if quality['reason']=='token-social-link-found' else 'bypassed')
                 quality={**quality,'allowed':not blocked,'outcome':outcome}

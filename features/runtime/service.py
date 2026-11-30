@@ -179,6 +179,23 @@ class Service:
         if not processed:funding_candidates(self.store,tx,self.config,funding_items)
         creation=inspect_creates(tx)
         checkpoint('decoded_ms')
+        live=self.store.is_live(tx.signature,self.config.signal_age)
+        backup=self.proofs.create_backup(tx.signature,tx.slot)
+        quality=getattr(getattr(self,'executor',None),'token_quality',None)
+        if (self.config.require_social_link and quality is not None and live
+                and (self.config.hotlist_commitment!='processed' or processed or backup)):
+            started=False
+            # Only prefetch signed creates by currently hotlisted wallets. This
+            # read does not consume eligibility or replace the normal entry gates.
+            for item in creation.creates[:8]:
+                if (factory_enabled(item) and item.user in tx.signers and item.uri
+                        and self.store.rows('funding','SELECT 1 FROM hotlist WHERE wallet=? AND expires>?',
+                                            (item.user,time.time()))):
+                    quality.prefetch(item.event,item.uri,item.time+self.config.signal_age-.15)
+                    started=True
+            # Start DNS/HTTP before synchronous qualification/reservation work;
+            # yield one scheduler turn, never await the metadata response.
+            if started:await asyncio.sleep(0)
         # Dry create alerts share the entry funding-age gate, but remain
         # independent of quantity/build gates, including provisional receipts.
         if self.config.dry_run:
@@ -206,8 +223,6 @@ class Service:
         # Trigger directly from decoded creates, even with no embedded dev buy.
         # Ordinary buys/sells never contribute votes or initiate an entry.
         pending=[]
-        live=self.store.is_live(tx.signature,self.config.signal_age)
-        backup=self.proofs.create_backup(tx.signature,tx.slot)
         # Preserve the original cache's verified swap hints; this is decoding/
         # prewarming only and cannot call the retired wallet-vote strategy.
         warm_swaps=live and (self.config.hotlist_commitment!='processed' or processed or backup)
@@ -240,7 +255,9 @@ class Service:
                 executor=getattr(self,'executor',None) or Executor(self.config,self.store,rpc,self.notices,self.priority,
                                                                builder=self.quote_builder)
                 if dev_sell is not None:executor.dev_sell=dev_sell
-                await executor.buy(oid,route)
+                try:await executor.buy(oid,route)
+                finally:
+                    if executor is not getattr(self,'executor',None):await executor.token_quality.close()
         # Swap hints only warm future routes. Do not decode/persist them ahead
         # of a reserved create buy; its own verified create snapshot is sufficient.
         if warm_swaps:
@@ -540,5 +557,6 @@ class Service:
                     for coroutine in coroutines:
                         group.create_task(coroutine)
             finally:
+                await self.executor.token_quality.close()
                 await self.dev_holdings.close()
                 await self.quote_builder.close()
